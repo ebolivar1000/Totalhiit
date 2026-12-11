@@ -4,6 +4,7 @@
 // ==============================================================================
 
 import React, { useState, useEffect } from 'react';
+import { TurnstileWidget } from '../../components/TurnstileWidget';
 import {
   AlertCircle,
   ArrowLeft,
@@ -45,15 +46,19 @@ interface CloudPersistResult {
 const persistRegistrationToCloud = async (
   record: FichaRegistro,
   skipNotifications = false,
-  maxAttempts = 3
+  maxAttempts = 3,
+  turnstileToken = ''
 ): Promise<CloudPersistResult> => {
   let lastError = 'No se pudo conectar con el servidor.';
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
+      const payload = skipNotifications
+        ? { ...record, skipNotifications: true, turnstileToken }
+        : { ...record, turnstileToken };
       const response = await fetch('/api/crm-ficha', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(skipNotifications ? { ...record, skipNotifications: true } : record),
+        body: JSON.stringify(payload),
       });
       const data = (await response.json().catch(() => ({}))) as {
         ok?: boolean;
@@ -226,6 +231,8 @@ export default function FormularioRegistro({ onVolverAdmin, esAdmin }: Props) {
   const [mensajeCopiado, setMensajeCopiado] = useState(false);
   const [errorValidacion, setErrorValidacion] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileReset, setTurnstileReset] = useState(0);
 
   // Cargar si ya finalizó previamente en este dispositivo
   useEffect(() => {
@@ -436,9 +443,11 @@ export default function FormularioRegistro({ onVolverAdmin, esAdmin }: Props) {
 
     // 1. AWAIT cloud persistence FIRST — never notify or redirect before Cloudflare KV confirms the write
     setIsSubmitting(true);
-    const persistResult = await persistRegistrationToCloud(nuevaFicha, false, 3);
+    const persistResult = await persistRegistrationToCloud(nuevaFicha, false, 3, turnstileToken);
     if (!persistResult.ok) {
       setIsSubmitting(false);
+      setTurnstileToken('');
+      setTurnstileReset((n) => n + 1);
       setErrorValidacion(
         `No pudimos guardar tu ficha en el servidor (${persistResult.error || 'sin conexión'}). Por favor verifica tu internet y presiona FINALIZAR REGISTRO nuevamente.`
       );
@@ -1617,6 +1626,13 @@ export default function FormularioRegistro({ onVolverAdmin, esAdmin }: Props) {
               </div>
             )}
           </div>
+
+          {/* Verificación Anti-Bots */}
+          <TurnstileWidget
+            siteKey="0x4AAAAAAGrc5o6RBqm0Y4_1"
+            onToken={setTurnstileToken}
+            resetSignal={turnstileReset}
+          />
 
           {/* Botones de Acción */}
           <div className="pt-2 flex flex-col sm:flex-row gap-3 items-center justify-between">

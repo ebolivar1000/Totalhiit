@@ -1,5 +1,6 @@
 import { json } from '../_lib/auth';
 import type { Ctx } from '../_lib/auth';
+import { verifyTurnstileToken } from '../_lib/turnstile';
 
 const CRM_STATE_KEY = 'crm_state_v1';
 const INCOMING_FICHAS_KEY = 'incoming_fichas_v1';
@@ -76,9 +77,22 @@ export const onRequestPost = async (ctx: Ctx): Promise<Response> => {
   }
 
   const rawRecord = body as Record<string, unknown>;
+  const turnstileToken = typeof rawRecord.turnstileToken === 'string' ? rawRecord.turnstileToken : '';
+  const okTurnstile = await verifyTurnstileToken({
+    token: turnstileToken,
+    secret: ctx.env.TURNSTILE_SECRET,
+    remoteIp: ctx.request.headers.get('cf-connecting-ip') || '',
+    requestUrl: ctx.request.url,
+    allowedHostnames: ['totalhiit.pages.dev', '*.totalhiit.pages.dev'],
+  });
+  if (!okTurnstile) {
+    return json({ ok: false, error: 'Verificación anti-bots fallida. Completa el desafío e intenta nuevamente.' }, 403);
+  }
+
   const skipNotifications = rawRecord.skipNotifications === true;
   const ficha: Record<string, unknown> = { ...rawRecord };
   delete ficha.skipNotifications;
+  delete ficha.turnstileToken;
 
   if (typeof ficha.id !== 'string' || !ficha.id.trim() || typeof ficha.nombre !== 'string' || !ficha.nombre.trim()) {
     return json({ ok: false, error: 'Faltan campos obligatorios de la ficha.' }, 400);

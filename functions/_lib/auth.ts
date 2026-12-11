@@ -12,6 +12,7 @@ export interface Env {
   ADMIN_USER?: string;
   ADMIN_PASSWORD_HASH?: string;
   SESSION_SECRET?: string;
+  TURNSTILE_SECRET?: string;
 }
 
 export interface Ctx {

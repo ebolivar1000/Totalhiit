@@ -3,7 +3,6 @@ import type { Ctx } from '../_lib/auth';
 
 const CRM_STATE_KEY = 'crm_state_v1';
 const CRM_PASSWORD_KEY = 'crm_password_v1';
-const DEFAULT_CRM_PASSWORD = 'admin2026';
 
 const ALLOWED_CRM_EMAILS = new Set([
   'ebolivar1000@gmail.com',
@@ -28,10 +27,11 @@ interface StoredCrmState extends CrmPayload {
   deletedFichaIds?: string[];
 }
 
-const getStoredPassword = async (ctx: Ctx): Promise<string> => {
-  if (!ctx.env.SITE_CONTENT) return DEFAULT_CRM_PASSWORD;
+const getStoredPassword = async (ctx: Ctx): Promise<string | null> => {
+  const envPass = (ctx.env as { CRM_PASSWORD?: string }).CRM_PASSWORD;
+  if (!ctx.env.SITE_CONTENT) return envPass?.trim() || null;
   const raw = await ctx.env.SITE_CONTENT.get(CRM_PASSWORD_KEY, 'text');
-  return typeof raw === 'string' && raw.trim() ? raw.trim() : DEFAULT_CRM_PASSWORD;
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : envPass?.trim() || null;
 };
 
 const authorizeCrmRequest = async (

@@ -227,8 +227,6 @@ const EMAILS_ADMIN_AUTORIZADOS = [
   'caribialabs@gmail.com',
   'totalhiit1@gmail.com',
 ];
-const CLAVE_DEFECTO = 'admin2026';
-
 const LLAVE_STORAGE_ALUMNAS = 'totalhiit_crm_alumnas';
 const LLAVE_STORAGE_INGRESOS = 'totalhiit_crm_ingresos';
 const LLAVE_STORAGE_EGRESOS = 'totalhiit_crm_egresos';
@@ -261,7 +259,7 @@ export default function CRMApp() {
     return sessionStorage.getItem('totalhiit_crm_admin_email') || 'ebolivar1000@gmail.com';
   });
   const [adminClave, setAdminClave] = useState<string>(() => {
-    return sessionStorage.getItem('totalhiit_crm_admin_clave') || localStorage.getItem(LLAVE_STORAGE_CLAVE) || CLAVE_DEFECTO;
+    return sessionStorage.getItem('totalhiit_crm_admin_clave') || '';
   });
   const [inputEmail, setInputEmail] = useState('');
   const [inputClave, setInputClave] = useState('');
@@ -2053,23 +2051,13 @@ export default function CRMApp() {
       return;
     }
 
-    // Validar contra la nube (Cloudflare KV) para que todos los admins compartan la misma clave
+    // Validar siempre contra el servidor (Cloudflare Pages Functions + KV)
     const remoteCheck = await verifyCrmLoginRemote(normEmail, claveIngresada);
     if (!remoteCheck.ok) {
-      // Fallback local solo si el servidor no responde (ej. dev local sin Functions)
-      if (remoteCheck.error?.includes('No se pudo conectar')) {
-        const claveGuardada = localStorage.getItem(LLAVE_STORAGE_CLAVE) || CLAVE_DEFECTO;
-        if (claveIngresada !== claveGuardada) {
-          setErrorLogin('Contraseña incorrecta. Por favor verifica tus credenciales.');
-          return;
-        }
-      } else {
-        setErrorLogin(remoteCheck.error || 'Contraseña incorrecta. Por favor verifica tus credenciales.');
-        return;
-      }
+      setErrorLogin(remoteCheck.error || 'Contraseña incorrecta. Por favor verifica tus credenciales.');
+      return;
     }
 
-    localStorage.setItem(LLAVE_STORAGE_CLAVE, claveIngresada);
     sessionStorage.setItem(LLAVE_SESION_ACTIVA, '1');
     sessionStorage.setItem('totalhiit_crm_admin_email', normEmail);
     sessionStorage.setItem('totalhiit_crm_admin_clave', claveIngresada);
@@ -2089,8 +2077,7 @@ export default function CRMApp() {
     e.preventDefault();
     const norm = recuperarEmail.trim().toLowerCase();
     if (EMAILS_ADMIN_AUTORIZADOS.includes(norm)) {
-      localStorage.setItem(LLAVE_STORAGE_CLAVE, CLAVE_DEFECTO);
-      setMsgRecuperar(`✅ Contraseña restablecida con éxito a "${CLAVE_DEFECTO}".`);
+      setMsgRecuperar('Por seguridad, el restablecimiento de clave se realiza desde Cloudflare Pages / KV por el administrador principal.');
     } else {
       setMsgRecuperar('⚠️ Correo no autorizado para recuperación.');
     }

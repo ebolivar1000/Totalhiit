@@ -12,7 +12,8 @@ const SESSION_KEY = 'totalhiit.admin.session.v1';
 const USER_KEY = 'totalhiit.admin.user.v1';
 
 export const DEFAULT_ADMIN_USER = 'admin';
-export const DEFAULT_ADMIN_PASSWORD = 'TotalHiit2026!';
+const DEV_LOCAL_ADMIN_PASSWORD =
+  (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_DEV_ADMIN_PASSWORD) || '';
 
 export type AuthMode = 'server' | 'local' | 'unknown';
 
@@ -92,8 +93,9 @@ const localLogin = async (user: string, password: string): Promise<boolean> => {
   const stored = readCreds();
 
   if (!stored) {
+    if (!DEV_LOCAL_ADMIN_PASSWORD) return false;
     const ok =
-      user.trim().toLowerCase() === DEFAULT_ADMIN_USER && password === DEFAULT_ADMIN_PASSWORD;
+      user.trim().toLowerCase() === DEFAULT_ADMIN_USER && password === DEV_LOCAL_ADMIN_PASSWORD;
     if (!ok) return false;
     const { hash, algo } = await hashPassword(password);
     localStorage.setItem(
@@ -213,7 +215,7 @@ export const changePassword = async (current: string, next: string): Promise<str
   const stored = readCreds();
   const currentOk = stored
     ? (await hashPassword(current, stored.algo)).hash === stored.passHash
-    : current === DEFAULT_ADMIN_PASSWORD;
+    : Boolean(DEV_LOCAL_ADMIN_PASSWORD) && current === DEV_LOCAL_ADMIN_PASSWORD;
 
   if (!currentOk) return 'La clave actual no es correcta.';
 

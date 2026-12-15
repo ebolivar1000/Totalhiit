@@ -992,7 +992,7 @@ export default function CRMApp() {
       .replace(/\{dia_cobro\}/g, diaCobro.toString())
       .replace(/\{dias_restantes\}/g, Math.abs(diasRestantes).toString())
       .replace(/\{estado_detalle\}/g, detalleEstado)
-      .replace(/\{enlace_pago\}/g, 'https://totalhiit.pages.dev/');
+      .replace(/\{enlace_pago\}/g, 'https://totalhiit.net/');
   };
 
   const abrirModalMsg = (al: Alumna, monto: number, moneda: string, diaCobro: number, diasRestantes: number, estado: string) => {
@@ -3210,7 +3210,7 @@ export default function CRMApp() {
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2 border-t border-rose-200/60">
                 <div className="flex-1 flex items-center gap-2 rounded-2xl bg-white border border-rose-300 px-3 py-2 text-xs font-mono font-bold text-rose-800 shadow-inner">
                   <span className="text-stone-400 select-none">🔗 Link:</span>
-                  <span className="truncate">https://totalhiit.pages.dev/crm/registro</span>
+                  <span className="truncate">https://totalhiit.net/crm/registro</span>
                 </div>
 
                 <div className="flex items-center gap-2">
@@ -3218,7 +3218,7 @@ export default function CRMApp() {
                     type="button"
                     onClick={async () => {
                       try {
-                        await navigator.clipboard.writeText('https://totalhiit.pages.dev/crm/registro');
+                        await navigator.clipboard.writeText('https://totalhiit.net/crm/registro');
                         setCopiadoLinkRegistro(true);
                         setTimeout(() => setCopiadoLinkRegistro(false), 2500);
                       } catch {}

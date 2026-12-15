@@ -32,8 +32,8 @@ const sendAdminEmailNotification = async (
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
-        Origin: 'https://totalhiit.pages.dev',
-        Referer: 'https://totalhiit.pages.dev/crm/registro/',
+        Origin: 'https://totalhiit.net',
+        Referer: 'https://totalhiit.net/crm/registro/',
       },
       body: JSON.stringify(payload),
       signal: controller.signal,
@@ -83,7 +83,7 @@ export const onRequestPost = async (ctx: Ctx): Promise<Response> => {
     secret: ctx.env.TURNSTILE_SECRET,
     remoteIp: ctx.request.headers.get('cf-connecting-ip') || '',
     requestUrl: ctx.request.url,
-    allowedHostnames: ['totalhiit.pages.dev', '*.totalhiit.pages.dev'],
+    allowedHostnames: ['totalhiit.net', 'www.totalhiit.net', 'totalhiit.pages.dev', '*.totalhiit.pages.dev'],
   });
   if (!okTurnstile) {
     return json({ ok: false, error: 'Verificación anti-bots fallida. Completa el desafío e intenta nuevamente.' }, 403);
@@ -161,7 +161,7 @@ export const onRequestPost = async (ctx: Ctx): Promise<Response> => {
       medicamentos: ficha.medicamentos_detalle || ficha.toma_medicamentos,
       contacto_emergencia: ficha.contacto_emergencia,
       fecha_registro: ficha.fecha_registro,
-      link_crm: 'https://totalhiit.pages.dev/crm',
+      link_crm: 'https://totalhiit.net/crm',
     };
 
     const results = await Promise.allSettled([

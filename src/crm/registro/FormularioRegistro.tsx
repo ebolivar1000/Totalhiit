@@ -137,7 +137,7 @@ La alumna ${ficha.nombre_completo} acaba de completar su Ficha de Registro Ofici
 - Fecha de Registro: ${ficha.fecha_registro}
 
 Accede al CRM para validar e incorporar al padrón oficial:
-https://totalhiit.pages.dev/crm`;
+https://totalhiit.net/crm`;
 
   return `mailto:${ADMIN_EMAIL_PRINCIPAL}?cc=${ADMIN_EMAILS_CC}&subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 };
@@ -492,7 +492,7 @@ export default function FormularioRegistro({ onVolverAdmin, esAdmin }: Props) {
         medicamentos: nuevaFicha.medicamentos_detalle || nuevaFicha.toma_medicamentos,
         contacto_emergencia: nuevaFicha.contacto_emergencia,
         fecha_registro: nuevaFicha.fecha_registro,
-        enlace_crm: 'https://totalhiit.pages.dev/crm',
+        enlace_crm: 'https://totalhiit.net/crm',
       };
 
       try {

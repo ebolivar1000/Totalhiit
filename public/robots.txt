@@ -4,4 +4,4 @@ Disallow: /admin
 Disallow: /crm
 Disallow: /api/
 
-Sitemap: https://totalhiit.pages.dev/sitemap.xml
+Sitemap: https://totalhiit.net/sitemap.xml

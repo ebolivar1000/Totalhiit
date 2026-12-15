@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
-    <loc>https://totalhiit.pages.dev/</loc>
+    <loc>https://totalhiit.net/</loc>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
   </url>
   <url>
-    <loc>https://totalhiit.pages.dev/registro.html</loc>
+    <loc>https://totalhiit.net/registro.html</loc>
     <changefreq>monthly</changefreq>
     <priority>0.8</priority>
   </url>

@@ -56,7 +56,7 @@ export const KineticLiveClassesHero: React.FC = () => {
   const contentTranslateY = (1 - contentProgress) * 60;
 
   return (
-    <section ref={containerRef} id="vivo" className="relative bg-stone-950 text-white min-h-[220vh] scroll-mt-24">
+    <section ref={containerRef} id="vivo" className="relative bg-stone-950 text-white min-h-[220vh] scroll-mt-24 overflow-x-clip">
       {/* Sticky Background Video Stage (Video claro y vibrante) */}
       <div className="sticky top-0 h-screen w-full overflow-hidden z-0">
         <video

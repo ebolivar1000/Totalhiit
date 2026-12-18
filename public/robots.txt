@@ -4,4 +4,17 @@ Disallow: /admin
 Disallow: /crm
 Disallow: /api/
 
+# Permitir rastreadores de IA (GEO: ChatGPT, Claude, Perplexity)
+User-agent: GPTBot
+Allow: /
+
+User-agent: OAI-SearchBot
+Allow: /
+
+User-agent: ClaudeBot
+Allow: /
+
+User-agent: PerplexityBot
+Allow: /
+
 Sitemap: https://totalhiit.net/sitemap.xml

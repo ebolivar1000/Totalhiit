@@ -23,6 +23,7 @@ import {
   Filter,
   Globe,
   History,
+  Link2,
   LogOut,
   Mail,
   MessageCircle,
@@ -36,6 +37,7 @@ import {
   Trash2,
   TrendingUp,
   UserCheck,
+  UserPlus,
 } from 'lucide-react';
 import {
   consultarDolarApi,
@@ -169,13 +171,26 @@ const PAISES_INICIALES: Pais[] = [
   { id: 8, nombre: 'México', codigo_iso: 'MX', bandera: '🇲🇽', moneda_defecto: 'MXN', tasa_a_usd: 0.054, tasa_a_ars: 78.28 },
 ];
 
-// English domain helpers for normalization, collision-free code generation, and registration matching
+// English domain helpers for normalization, collision-free code generation, fuzzy matching, and versioned registration history
 const normalizeText = (value?: string): string =>
   (value || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .trim();
+
+const normalizePhoneticToken = (token: string): string =>
+  normalizeText(token)
+    .replace(/[^a-z0-9]/g, '')
+    .replace(/y/g, 'i')
+    .replace(/v/g, 'b')
+    .replace(/z/g, 's')
+    .replace(/h/g, '');
+
+const extractPhoneTail = (phone?: string): string => {
+  const digits = (phone || '').replace(/\D/g, '');
+  return digits.length >= 8 ? digits.slice(-8) : digits;
+};
 
 const getNextStudentCode = (students: Alumna[]): string => {
   const maxCode = students.reduce((max, student) => {
@@ -185,19 +200,21 @@ const getNextStudentCode = (students: Alumna[]): string => {
   return (maxCode + 1).toString().padStart(4, '0');
 };
 
-const isRegistrationInRoster = (registration: FichaRegistro, students: Alumna[]): boolean => {
-  if (registration.validated === true) return true;
+const resolveRegistrationStudentCode = (
+  registration: FichaRegistro,
+  students: Alumna[]
+): string | null => {
   if (
     registration.linked_student_code &&
     students.some((student) => student.codigo === registration.linked_student_code)
   ) {
-    return true;
+    return registration.linked_student_code;
   }
   const regEmail = normalizeText(registration.email);
   const regFullName = normalizeText(
     registration.nombre_completo || `${registration.nombre || ''} ${registration.apellido || ''}`
   );
-  return students.some((student) => {
+  const matched = students.find((student) => {
     const studentEmail = normalizeText(student.email);
     const studentName = normalizeText(student.nombre_completo);
     return (
@@ -205,6 +222,95 @@ const isRegistrationInRoster = (registration: FichaRegistro, students: Alumna[])
       (Boolean(regFullName) && Boolean(studentName) && regFullName === studentName)
     );
   });
+  return matched ? matched.codigo : null;
+};
+
+const isRegistrationInRoster = (registration: FichaRegistro, students: Alumna[]): boolean => {
+  if (registration.validated === true) return true;
+  return resolveRegistrationStudentCode(registration, students) !== null;
+};
+
+interface StudentMatchCandidate {
+  student: Alumna;
+  score: number;
+  reasons: string[];
+}
+
+const findCandidateStudents = (
+  registration: FichaRegistro,
+  students: Alumna[]
+): StudentMatchCandidate[] => {
+  const regEmail = normalizeText(registration.email);
+  const regPhoneTail = extractPhoneTail(registration.telefono_whatsapp);
+  const regFullName = normalizeText(
+    registration.nombre_completo || `${registration.nombre || ''} ${registration.apellido || ''}`
+  );
+  const regTokens = Array.from(
+    new Set(
+      `${registration.nombre_completo || ''} ${registration.nombre || ''} ${registration.apellido || ''} ${registration.apodo || ''}`
+        .split(/\s+/)
+        .map(normalizePhoneticToken)
+        .filter((token) => token.length >= 3)
+    )
+  );
+
+  const candidates: StudentMatchCandidate[] = [];
+
+  for (const student of students) {
+    let score = 0;
+    const reasons: string[] = [];
+
+    const studentEmail = normalizeText(student.email);
+    const studentPhoneTail = extractPhoneTail(student.telefono_whatsapp);
+    const studentFullName = normalizeText(student.nombre_completo);
+    const studentTokens = Array.from(
+      new Set(
+        student.nombre_completo
+          .split(/\s+/)
+          .map(normalizePhoneticToken)
+          .filter((token) => token.length >= 3)
+      )
+    );
+
+    if (regEmail && studentEmail && regEmail === studentEmail) {
+      score += 100;
+      reasons.push('Mismo email');
+    }
+
+    if (regPhoneTail.length >= 8 && studentPhoneTail.length >= 8 && regPhoneTail === studentPhoneTail) {
+      score += 90;
+      reasons.push('Mismo WhatsApp');
+    }
+
+    if (regFullName && studentFullName && regFullName === studentFullName) {
+      score += 95;
+      reasons.push('Mismo nombre');
+    } else if (regTokens.length > 0 && studentTokens.length > 0) {
+      let matchedTokens = 0;
+      for (const sToken of studentTokens) {
+        const hit = regTokens.some(
+          (rToken) =>
+            rToken === sToken ||
+            (rToken.length >= 4 && sToken.length >= 4 && (rToken.startsWith(sToken) || sToken.startsWith(rToken)))
+        );
+        if (hit) matchedTokens += 1;
+      }
+      if (matchedTokens > 0) {
+        score += matchedTokens * 35;
+        reasons.push(matchedTokens >= 2 ? 'Coincidencia de nombre y apellido' : 'Coincidencia parcial de nombre');
+      }
+    }
+
+    if (score >= 35) {
+      if (student.activa === 0) {
+        score += 10;
+        reasons.push('Alumna inactiva');
+      }
+      candidates.push({ student, score, reasons });
+    }
+  }
+
+  return candidates.sort((a, b) => b.score - a.score);
 };
 
 const PLANTILLA_RECORDATORIO_DEFECTO = `¡Hola {nombre}! 🌟 Espero que estés teniendo una excelente semana y sintiendo en tu cuerpo toda la fuerza y vitalidad que vienes construyendo con cada entrenamiento de TotalHIIT. 💪✨
@@ -364,7 +470,14 @@ export default function CRMApp() {
   const [filtroObjetivoFichas, setFiltroObjetivoFichas] = useState<string>('todos');
   const [filtroEstadoFichas, setFiltroEstadoFichas] = useState<'todas' | 'pendientes' | 'en_padron'>('todas');
   const [copiadoLinkRegistro, setCopiadoLinkRegistro] = useState(false);
-  const [validatingRegistrationId, setValidatingRegistrationId] = useState<string | null>(null);
+  const [validatingRegistration, setValidatingRegistration] = useState<FichaRegistro | null>(null);
+  const [validationMode, setValidationMode] = useState<'create' | 'link'>('create');
+  const [linkTargetStudentCode, setLinkTargetStudentCode] = useState<string>('');
+  const [linkSearchQuery, setLinkSearchQuery] = useState<string>('');
+  const [reactivateLinkedStudent, setReactivateLinkedStudent] = useState<boolean>(true);
+  const [updateContactFromRegistration, setUpdateContactFromRegistration] = useState<boolean>(true);
+  const [updateNameFromRegistration, setUpdateNameFromRegistration] = useState<boolean>(false);
+  const [studentHistoryModalCode, setStudentHistoryModalCode] = useState<string | null>(null);
   const [studentFormError, setStudentFormError] = useState<string>('');
   const [incomeFormError, setIncomeFormError] = useState<string>('');
 
@@ -1824,6 +1937,35 @@ export default function CRMApp() {
     return fichas.filter((f) => !isRegistrationInRoster(f, alumnas));
   }, [fichas, alumnas]);
 
+  // Group all registrations by resolved student code (versioned medical history, current record first)
+  const studentRegistrationsMap = useMemo(() => {
+    const map = new Map<string, FichaRegistro[]>();
+    for (const registration of fichas) {
+      const code = resolveRegistrationStudentCode(registration, alumnas);
+      if (!code) continue;
+      const list = map.get(code) || [];
+      list.push(registration);
+      map.set(code, list);
+    }
+    for (const [code, list] of map.entries()) {
+      list.sort((a, b) => {
+        if (a.is_current_record === true && b.is_current_record !== true) return -1;
+        if (b.is_current_record === true && a.is_current_record !== true) return 1;
+        if (a.is_current_record === false && b.is_current_record !== false) return 1;
+        if (b.is_current_record === false && a.is_current_record !== false) return -1;
+        return b.id.localeCompare(a.id);
+      });
+      map.set(code, list);
+    }
+    return map;
+  }, [fichas, alumnas]);
+
+  // Smart candidate matches when validating a registration form (active & inactive students)
+  const validationCandidates = useMemo(() => {
+    if (!validatingRegistration) return [];
+    return findCandidateStudents(validatingRegistration, alumnas);
+  }, [validatingRegistration, alumnas]);
+
   // Memos y Exportaciones de Fichas de Alumnas (Google Form Integrado)
   const fichasFiltradas = useMemo(() => {
     const filtradas = fichas.filter((f) => {
@@ -2011,10 +2153,7 @@ export default function CRMApp() {
     }
   };
 
-  const pasarFichaAAlumna = (f: FichaRegistro) => {
-    setAlumnaEdit(null);
-    setValidatingRegistrationId(f.id);
-    setStudentFormError('');
+  const populateNewStudentFromRegistration = (f: FichaRegistro) => {
     setFormCod(getNextStudentCode(alumnas));
     setFormNombre((f.nombre_completo || `${f.nombre || ''} ${f.apellido || ''}`).trim());
     setFormEmail((f.email || '').trim());
@@ -2036,6 +2175,82 @@ export default function CRMApp() {
     setFormDia(1);
     setFormActiva(1);
     setFormNotas(`Ficha #${f.id} | Meta: ${f.objetivo_principal} | Altura: ${f.altura} | Peso: ${f.peso} | Talla: ${f.talla_remera}`);
+  };
+
+  const applyLinkedStudentForm = (
+    student: Alumna,
+    registration: FichaRegistro,
+    syncContact: boolean,
+    syncName: boolean,
+    reactivate: boolean
+  ) => {
+    setLinkTargetStudentCode(student.codigo);
+    setFormCod(student.codigo);
+    setFormNombre(
+      syncName
+        ? (registration.nombre_completo || `${registration.nombre || ''} ${registration.apellido || ''}`).trim()
+        : student.nombre_completo
+    );
+    setFormEmail(syncContact && registration.email ? registration.email.trim() : student.email || registration.email || '');
+    setFormTel(
+      syncContact && registration.telefono_whatsapp
+        ? registration.telefono_whatsapp.trim()
+        : student.telefono_whatsapp || registration.telefono_whatsapp || ''
+    );
+    setFormPais(student.pais_id);
+    setFormMoneda(student.moneda_preferida);
+    setFormCuota(student.cuota_mensual || (student.moneda_preferida === 'ARS' ? 40000 : 40));
+    setFormDia(student.dia_de_pago || 1);
+    setFormActiva(student.activa === 0 && reactivate ? 1 : student.activa);
+    const healthSummary = `Actualización Ficha #${registration.id} (${registration.fecha_registro.split(' ')[0]}) | Meta: ${registration.objetivo_principal}`;
+    const existingNotes = (student.notas || '').trim();
+    setFormNotas(existingNotes ? `${existingNotes}\n${healthSummary}` : healthSummary);
+  };
+
+  const switchValidationMode = (mode: 'create' | 'link', targetCode?: string) => {
+    setValidationMode(mode);
+    setStudentFormError('');
+    if (!validatingRegistration) return;
+
+    if (mode === 'create') {
+      populateNewStudentFromRegistration(validatingRegistration);
+      return;
+    }
+
+    const chosenCode = targetCode || linkTargetStudentCode || validationCandidates[0]?.student.codigo || '';
+    const targetStudent = alumnas.find((a) => a.codigo === chosenCode);
+    if (targetStudent) {
+      const shouldReactivate = targetStudent.activa === 0;
+      setReactivateLinkedStudent(shouldReactivate);
+      setUpdateContactFromRegistration(true);
+      setUpdateNameFromRegistration(false);
+      applyLinkedStudentForm(targetStudent, validatingRegistration, true, false, shouldReactivate);
+    } else {
+      setLinkTargetStudentCode('');
+    }
+  };
+
+  const resetValidationModalState = () => {
+    setModalAlumna(false);
+    setValidatingRegistration(null);
+    setValidationMode('create');
+    setLinkTargetStudentCode('');
+    setLinkSearchQuery('');
+    setStudentFormError('');
+  };
+
+  const pasarFichaAAlumna = (f: FichaRegistro) => {
+    const candidates = findCandidateStudents(f, alumnas);
+    setAlumnaEdit(null);
+    setValidatingRegistration(f);
+    setValidationMode('create');
+    setLinkTargetStudentCode(candidates[0]?.student.codigo || '');
+    setLinkSearchQuery('');
+    setReactivateLinkedStudent(true);
+    setUpdateContactFromRegistration(true);
+    setUpdateNameFromRegistration(false);
+    setStudentFormError('');
+    populateNewStudentFromRegistration(f);
     setModalAlumna(true);
   };
 
@@ -2504,7 +2719,10 @@ export default function CRMApp() {
                 <button
                   onClick={() => {
                     setAlumnaEdit(null);
-                    setValidatingRegistrationId(null);
+                    setValidatingRegistration(null);
+                    setValidationMode('create');
+                    setLinkTargetStudentCode('');
+                    setLinkSearchQuery('');
                     setStudentFormError('');
                     setFormCod(getNextStudentCode(alumnas));
                     setFormNombre('');
@@ -2555,7 +2773,28 @@ export default function CRMApp() {
                             {a.codigo}
                           </td>
                           <td className="py-3 px-3.5 font-bold text-stone-900">
-                            {a.nombre_completo}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span>{a.nombre_completo}</span>
+                              {(() => {
+                                const historyList = studentRegistrationsMap.get(a.codigo) || [];
+                                if (historyList.length === 0) return null;
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() => setStudentHistoryModalCode(a.codigo)}
+                                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold transition cursor-pointer ${
+                                      historyList.length > 1
+                                        ? 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100'
+                                        : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
+                                    }`}
+                                    title="Ver historial médico y fichas de salud de esta alumna"
+                                  >
+                                    <ClipboardList size={10} />
+                                    <span>{historyList.length === 1 ? '1 ficha' : `${historyList.length} fichas`}</span>
+                                  </button>
+                                );
+                              })()}
+                            </div>
                           </td>
                           <td className="py-3 px-3.5 text-stone-500">
                             {a.email ? (
@@ -2619,7 +2858,10 @@ export default function CRMApp() {
                             <button
                               onClick={() => {
                                 setAlumnaEdit(a);
-                                setValidatingRegistrationId(null);
+                                setValidatingRegistration(null);
+                                setValidationMode('create');
+                                setLinkTargetStudentCode('');
+                                setLinkSearchQuery('');
                                 setStudentFormError('');
                                 setFormCod(a.codigo);
                                 setFormNombre(a.nombre_completo);
@@ -3314,18 +3556,51 @@ export default function CRMApp() {
                       </tr>
                     ) : (
                       fichasFiltradas.map((f) => {
-                        const yaEnPadron = alumnas.some(
-                          (a) => a.email?.toLowerCase() === f.email.toLowerCase() || a.nombre_completo.toLowerCase() === f.nombre_completo.toLowerCase()
-                        );
+                        const yaEnPadron = isRegistrationInRoster(f, alumnas);
+                        const linkedCode = resolveRegistrationStudentCode(f, alumnas);
+                        const studentHistory = linkedCode ? studentRegistrationsMap.get(linkedCode) || [] : [];
+                        const hasMultipleVersions = studentHistory.length > 1;
+                        const isLatestVersion =
+                          hasMultipleVersions &&
+                          (f.is_current_record === true || studentHistory[0]?.id === f.id);
 
                         return (
-                          <tr key={f.id} className="hover:bg-stone-50/80 transition">
+                          <tr
+                            key={f.id}
+                            className={`hover:bg-stone-50/80 transition ${
+                              hasMultipleVersions && !isLatestVersion ? 'bg-stone-50/60 opacity-80' : ''
+                            }`}
+                          >
                             <td className="py-3 px-3.5 font-mono text-[11px] text-stone-500 whitespace-nowrap">
                               {f.fecha_registro.split(' ')[0]}
                             </td>
                             <td className="py-3 px-3.5">
-                              <div className="font-bold text-stone-900">{f.nombre_completo}</div>
-                              {f.apodo && <span className="text-[10px] text-rose-600 font-semibold">"{f.apodo}"</span>}
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-bold text-stone-900">{f.nombre_completo}</span>
+                                {linkedCode && (
+                                  <span className="rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-stone-600">
+                                    #{linkedCode}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                                {f.apodo && <span className="text-[10px] text-rose-600 font-semibold">"{f.apodo}"</span>}
+                                {hasMultipleVersions && (
+                                  <button
+                                    type="button"
+                                    onClick={() => linkedCode && setStudentHistoryModalCode(linkedCode)}
+                                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[9px] font-bold cursor-pointer transition ${
+                                      isLatestVersion
+                                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
+                                        : 'bg-stone-200 text-stone-600 hover:bg-stone-300'
+                                    }`}
+                                    title="Haz clic para ver y comparar todas las fichas de esta alumna"
+                                  >
+                                    <span>{isLatestVersion ? '🩺 Ficha Vigente' : '📁 Historial Anterior'}</span>
+                                    <span>• {studentHistory.length} fichas</span>
+                                  </button>
+                                )}
+                              </div>
                             </td>
                             <td className="py-3 px-3.5">
                               <div className="text-stone-700">{f.email}</div>
@@ -4531,26 +4806,95 @@ export default function CRMApp() {
       {/* ============================================================== */}
       {modalAlumna && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto text-xs">
-            <div className="flex items-center justify-between border-b pb-2">
-              <h3 className="text-sm font-bold text-stone-900">
-                {alumnaEdit
-                  ? 'Editar Alumna'
-                  : validatingRegistrationId
-                  ? 'Validar e Incorporar Alumna al Padrón'
-                  : 'Nueva Alumna'}
-              </h3>
+          <div className="w-full max-w-lg rounded-3xl bg-white p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto text-xs">
+            <div className="flex items-center justify-between border-b pb-2.5">
+              <div>
+                <h3 className="text-sm font-bold text-stone-900">
+                  {alumnaEdit
+                    ? 'Editar Alumna'
+                    : validatingRegistration
+                    ? validationMode === 'link'
+                      ? 'Vincular Ficha a Alumna Existente'
+                      : 'Validar e Incorporar Alumna al Padrón'
+                    : 'Nueva Alumna'}
+                </h3>
+                {validatingRegistration && (
+                  <p className="text-[11px] text-stone-500 mt-0.5">
+                    Ficha recibida: <strong className="text-stone-700">{validatingRegistration.nombre_completo}</strong> ({validatingRegistration.fecha_registro.split(' ')[0]})
+                  </p>
+                )}
+              </div>
               <button
-                onClick={() => {
-                  setModalAlumna(false);
-                  setValidatingRegistrationId(null);
-                  setStudentFormError('');
-                }}
+                type="button"
+                onClick={resetValidationModalState}
                 className="text-stone-400 hover:text-stone-600 text-sm cursor-pointer"
               >
                 ✕
               </button>
             </div>
+
+            {/* Dual-Mode Switcher: only shown when validating a student registration form */}
+            {validatingRegistration && !alumnaEdit && (
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-stone-100 p-1">
+                  <button
+                    type="button"
+                    onClick={() => switchValidationMode('create')}
+                    className={`flex items-center justify-center gap-1.5 rounded-xl py-2 px-3 text-[11px] font-bold transition cursor-pointer ${
+                      validationMode === 'create'
+                        ? 'bg-white text-rose-700 shadow-xs'
+                        : 'text-stone-600 hover:text-stone-900'
+                    }`}
+                  >
+                    <UserPlus size={14} />
+                    <span>Nueva Alumna</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchValidationMode('link')}
+                    className={`flex items-center justify-center gap-1.5 rounded-xl py-2 px-3 text-[11px] font-bold transition cursor-pointer ${
+                      validationMode === 'link'
+                        ? 'bg-white text-emerald-700 shadow-xs'
+                        : 'text-stone-600 hover:text-stone-900'
+                    }`}
+                  >
+                    <Link2 size={14} />
+                    <span>Vincular a Existente</span>
+                  </button>
+                </div>
+
+                {/* Smart Auto-Match Suggestion Banner */}
+                {validationMode === 'create' && validationCandidates.length > 0 && (
+                  <div className="rounded-2xl border border-amber-300 bg-amber-50 p-3 space-y-2">
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle size={16} className="text-amber-600 shrink-0 mt-0.5" />
+                      <div className="text-[11px] text-amber-950 leading-snug">
+                        <p className="font-bold">Posible alumna existente detectada en el padrón</p>
+                        <p className="text-amber-800 mt-0.5">
+                          <strong>#{validationCandidates[0].student.codigo} — {validationCandidates[0].student.nombre_completo}</strong>{' '}
+                          <span className="inline-block rounded-full bg-white/80 px-1.5 py-0.5 text-[10px] font-bold">
+                            {validationCandidates[0].student.activa === 1 ? '✅ Activa' : '⏸️ Inactiva'}
+                          </span>{' '}
+                          ({validationCandidates[0].reasons.join(', ')}). Si es la misma persona, vincúlala para conservar su historial de pagos y fichas médicas.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => switchValidationMode('link', validationCandidates[0].student.codigo)}
+                      className="w-full flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 py-2 px-3 text-[11px] font-bold text-white shadow-2xs transition cursor-pointer"
+                    >
+                      <Link2 size={13} />
+                      <span>
+                        {validationCandidates[0].student.activa === 0
+                          ? `Vincular y Reactivar a ${validationCandidates[0].student.nombre_completo}`
+                          : `Vincular ficha a ${validationCandidates[0].student.nombre_completo}`}
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             {studentFormError && (
               <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[11px] font-semibold text-red-700">
@@ -4563,6 +4907,159 @@ export default function CRMApp() {
                 e.preventDefault();
                 setStudentFormError('');
 
+                // ================================================================
+                // MODE B: LINK REGISTRATION TO EXISTING STUDENT (ACTIVE OR INACTIVE)
+                // ================================================================
+                if (validatingRegistration && validationMode === 'link') {
+                  const targetStudent = alumnas.find((a) => a.codigo === linkTargetStudentCode);
+                  if (!targetStudent) {
+                    setStudentFormError('Selecciona primero la alumna existente a la que deseas vincular esta ficha.');
+                    return;
+                  }
+
+                  const cleanName = formNombre.trim();
+                  const cleanEmail = formEmail.trim().toLowerCase();
+                  const cleanPhone = formTel.trim();
+                  const cleanCountryId = Number(formPais);
+                  const cleanCurrency = formMoneda.trim().toUpperCase();
+                  const cleanFee = Number(formCuota);
+                  const cleanBillingDay = Number(formDia);
+
+                  if (cleanName.length < 2) {
+                    setStudentFormError('El nombre completo es obligatorio.');
+                    return;
+                  }
+                  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+                    setStudentFormError('Ingresa un correo electrónico válido.');
+                    return;
+                  }
+                  if (!cleanPhone || cleanPhone.replace(/[^\d]/g, '').length < 6) {
+                    setStudentFormError('El teléfono WhatsApp es obligatorio (mínimo 6 dígitos).');
+                    return;
+                  }
+                  if (!cleanCountryId || !mapaPaises.has(cleanCountryId)) {
+                    setStudentFormError('Debes seleccionar un país válido.');
+                    return;
+                  }
+                  if (!cleanCurrency) {
+                    setStudentFormError('Debes seleccionar una moneda.');
+                    return;
+                  }
+                  if (!Number.isFinite(cleanFee) || cleanFee <= 0) {
+                    setStudentFormError('La cuota mensual pactada debe ser mayor a 0.');
+                    return;
+                  }
+                  if (!Number.isInteger(cleanBillingDay) || cleanBillingDay < 1 || cleanBillingDay > 31) {
+                    setStudentFormError('El día de cobro debe estar entre 1 y 31.');
+                    return;
+                  }
+
+                  const wasInactive = targetStudent.activa === 0;
+                  const nextActiveState = Number(formActiva);
+                  const updatedStudent: Alumna = {
+                    ...targetStudent,
+                    nombre_completo: cleanName,
+                    email: cleanEmail,
+                    telefono_whatsapp: cleanPhone,
+                    pais_id: cleanCountryId,
+                    moneda_preferida: cleanCurrency,
+                    cuota_mensual: cleanFee,
+                    dia_de_pago: cleanBillingDay,
+                    activa: nextActiveState,
+                    notas: formNotas.trim() || undefined,
+                  };
+
+                  const updatedStudents = alumnas
+                    .map((a) => (a.codigo === targetStudent.codigo ? updatedStudent : a))
+                    .sort((a, b) => a.codigo.localeCompare(b.codigo));
+
+                  // Keep payment name snapshots synchronized if the student name was updated
+                  let updatedIncomes = ingresos;
+                  if (targetStudent.nombre_completo !== updatedStudent.nombre_completo) {
+                    updatedIncomes = ingresos.map((inc) =>
+                      inc.alumna_codigo === targetStudent.codigo
+                        ? { ...inc, alumna_nombre_snapshot: updatedStudent.nombre_completo }
+                        : inc
+                    );
+                    setIngresos(updatedIncomes);
+                  }
+
+                  // Preserve all previous medical records as archived history & mark new one as current
+                  const archivedAtIso = new Date().toISOString();
+                  const oldStudentEmail = normalizeText(targetStudent.email);
+                  const oldStudentName = normalizeText(targetStudent.nombre_completo);
+                  const updatedRegistrations = fichas.map((reg) => {
+                    if (reg.id === validatingRegistration.id) {
+                      return {
+                        ...reg,
+                        validated: true,
+                        linked_student_code: targetStudent.codigo,
+                        is_current_record: true,
+                        archived_at: undefined,
+                      };
+                    }
+                    const belongsToTarget =
+                      reg.linked_student_code === targetStudent.codigo ||
+                      (oldStudentEmail && normalizeText(reg.email) === oldStudentEmail) ||
+                      (oldStudentName && normalizeText(reg.nombre_completo) === oldStudentName);
+                    if (belongsToTarget) {
+                      return {
+                        ...reg,
+                        validated: true,
+                        linked_student_code: targetStudent.codigo,
+                        is_current_record: false,
+                        archived_at: reg.archived_at || archivedAtIso,
+                      };
+                    }
+                    return reg;
+                  });
+
+                  const newAuditEntries: RegistroAuditoria[] = [];
+                  if (
+                    targetStudent.cuota_mensual !== updatedStudent.cuota_mensual ||
+                    targetStudent.moneda_preferida !== updatedStudent.moneda_preferida
+                  ) {
+                    newAuditEntries.push({
+                      id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+                      fecha_hora: new Date().toLocaleString('es-ES'),
+                      admin_email: adminEmail,
+                      modulo: 'ALUMNAS',
+                      tipo_accion: 'CAMBIO_CUOTA_ALUMNA',
+                      detalle: `Modificación de cuota mensual para ${updatedStudent.nombre_completo} (${updatedStudent.codigo}) al vincular nueva ficha`,
+                      monto_previo: `${targetStudent.moneda_preferida} ${targetStudent.cuota_mensual}`,
+                      monto_nuevo: `${updatedStudent.moneda_preferida} ${updatedStudent.cuota_mensual}`,
+                    });
+                  }
+                  newAuditEntries.push({
+                    id: `log-${Date.now() + 1}-${Math.random().toString(36).substring(2, 6)}`,
+                    fecha_hora: new Date().toLocaleString('es-ES'),
+                    admin_email: adminEmail,
+                    modulo: 'ALUMNAS',
+                    tipo_accion: 'CAMBIO_CUOTA_ALUMNA',
+                    detalle: `Actualización de ficha médica #${validatingRegistration.id} vinculada a ${updatedStudent.nombre_completo} (${updatedStudent.codigo})${wasInactive && nextActiveState === 1 ? ' + Reactivación' : ''}`,
+                    monto_previo: wasInactive ? 'Inactiva' : 'Activa',
+                    monto_nuevo: nextActiveState === 1 ? 'Activa (Ficha Vigente)' : 'Inactiva (Ficha Vigente)',
+                  });
+
+                  const updatedLogs = [...newAuditEntries, ...logsAuditoria];
+
+                  setAlumnas(updatedStudents);
+                  setFichas(updatedRegistrations);
+                  setLogsAuditoria(updatedLogs);
+                  persistirCambioInmediato({
+                    ...getCurrentPayload(),
+                    alumnas: updatedStudents,
+                    ingresos: updatedIncomes,
+                    fichas: updatedRegistrations,
+                    logsAuditoria: updatedLogs,
+                  });
+                  resetValidationModalState();
+                  return;
+                }
+
+                // ================================================================
+                // MODE A: CREATE NEW STUDENT OR REGULAR EDIT EXISTING STUDENT
+                // ================================================================
                 const cleanCode = formCod.trim();
                 const cleanName = formNombre.trim();
                 const cleanEmail = formEmail.trim().toLowerCase();
@@ -4669,12 +5166,17 @@ export default function CRMApp() {
                   setIngresos(updatedIncomes);
                 }
 
-                // If validating a pending registration form, atomically mark it validated & linked
+                // If validating a pending registration form, atomically mark it validated & current
                 let updatedRegistrations = fichas;
-                if (validatingRegistrationId) {
+                if (validatingRegistration) {
                   updatedRegistrations = fichas.map((reg) =>
-                    reg.id === validatingRegistrationId
-                      ? { ...reg, validated: true, linked_student_code: newStudent.codigo }
+                    reg.id === validatingRegistration.id
+                      ? {
+                          ...reg,
+                          validated: true,
+                          linked_student_code: newStudent.codigo,
+                          is_current_record: true,
+                        }
                       : reg
                   );
                   setFichas(updatedRegistrations);
@@ -4688,184 +5190,390 @@ export default function CRMApp() {
                   fichas: updatedRegistrations,
                   logsAuditoria: updatedLogs,
                 });
-                setValidatingRegistrationId(null);
-                setStudentFormError('');
-                setModalAlumna(false);
+                resetValidationModalState();
               }}
               className="space-y-3"
             >
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-[11px] font-semibold text-stone-600 mb-0.5">
-                    Código <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    value={formCod}
-                    onChange={(e) => setFormCod(e.target.value)}
-                    required
-                    className="w-full rounded-xl border border-stone-300 p-2 text-xs font-mono font-bold"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-stone-600 mb-0.5">
-                    Estado <span className="text-red-500">*</span>
-                  </label>
-                  <select
-                    value={formActiva}
-                    onChange={(e) => setFormActiva(Number(e.target.value))}
-                    required
-                    className="w-full rounded-xl border border-stone-300 p-2 text-xs font-bold"
-                  >
-                    <option value={1}>✅ Activa</option>
-                    <option value={0}>⏸️ Inactiva</option>
-                  </select>
-                </div>
-              </div>
+              {/* EXISTING STUDENT PICKER (ONLY IN LINK MODE) */}
+              {validatingRegistration && validationMode === 'link' && (() => {
+                const candidateCodeSet = new Set(validationCandidates.map((c) => c.student.codigo));
+                const queryNorm = normalizeText(linkSearchQuery);
+                const filteredExistingStudents = [...alumnas]
+                  .filter((student) => {
+                    if (!queryNorm) return true;
+                    return (
+                      normalizeText(student.nombre_completo).includes(queryNorm) ||
+                      normalizeText(student.codigo).includes(queryNorm) ||
+                      normalizeText(student.email).includes(queryNorm) ||
+                      (student.telefono_whatsapp || '').includes(queryNorm)
+                    );
+                  })
+                  .sort((a, b) => {
+                    const aCand = validationCandidates.find((c) => c.student.codigo === a.codigo)?.score || 0;
+                    const bCand = validationCandidates.find((c) => c.student.codigo === b.codigo)?.score || 0;
+                    if (aCand !== bCand) return bCand - aCand;
+                    if (a.activa !== b.activa) return a.activa - b.activa; // Inactive students first
+                    return a.nombre_completo.localeCompare(b.nombre_completo, 'es', { sensitivity: 'base' });
+                  });
 
-              <div>
-                <label className="block text-[11px] font-semibold text-stone-600 mb-0.5">
-                  Nombre Completo <span className="text-red-500">*</span>
-                </label>
-                <input
-                  value={formNombre}
-                  onChange={(e) => setFormNombre(e.target.value)}
-                  required
-                  placeholder="Ej: Ana García"
-                  className="w-full rounded-xl border border-stone-300 p-2 text-xs"
-                />
-              </div>
+                const selectedTarget = alumnas.find((a) => a.codigo === linkTargetStudentCode) || null;
+                const linkedPaymentCount = selectedTarget
+                  ? ingresos.filter((inc) => inc.alumna_codigo === selectedTarget.codigo).length
+                  : 0;
+                const priorRegistrationsCount = selectedTarget
+                  ? (studentRegistrationsMap.get(selectedTarget.codigo) || []).length
+                  : 0;
 
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-[11px] font-semibold text-stone-600 mb-0.5">
-                    Correo Electrónico (Email) <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    type="email"
-                    value={formEmail}
-                    onChange={(e) => setFormEmail(e.target.value)}
-                    required
-                    placeholder="alumna@gmail.com"
-                    className="w-full rounded-xl border border-stone-300 p-2 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-stone-600 mb-0.5">
-                    Teléfono WhatsApp <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    value={formTel}
-                    onChange={(e) => setFormTel(e.target.value)}
-                    required
-                    placeholder="+1 305 555 0101"
-                    className="w-full rounded-xl border border-stone-300 p-2 text-xs"
-                  />
-                </div>
-              </div>
+                return (
+                  <div className="space-y-3">
+                    <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-3 space-y-2">
+                      <label className="block text-[11px] font-bold text-emerald-950">
+                        1. Selecciona la alumna existente (Activa o Inactiva) <span className="text-red-500">*</span>
+                      </label>
+                      <div className="relative">
+                        <Search size={13} className="absolute left-2.5 top-2.5 text-stone-400" />
+                        <input
+                          type="text"
+                          value={linkSearchQuery}
+                          onChange={(e) => setLinkSearchQuery(e.target.value)}
+                          placeholder="Buscar por nombre, código o email (ej: Abigail, 0014)..."
+                          className="w-full rounded-xl border border-emerald-200 bg-white pl-8 pr-3 py-2 text-xs outline-none focus:border-emerald-500"
+                        />
+                      </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-[11px] font-semibold text-stone-600 mb-0.5">
-                    País <span className="text-red-500">*</span>
-                  </label>
-                  <select
-                    value={formPais}
-                    onChange={(e) => {
-                      const pId = Number(e.target.value);
-                      setFormPais(pId);
-                      const p = mapaPaises.get(pId);
-                      if (p) {
-                        setFormMoneda(p.moneda_defecto);
-                        if (p.moneda_defecto === 'ARS') setFormCuota(40000);
-                        else setFormCuota(40);
-                      }
-                    }}
-                    required
-                    className="w-full rounded-xl border border-stone-300 p-2 text-xs"
-                  >
-                    {paises.map((p) => (
-                      <option key={p.id} value={p.id}>{p.bandera} {p.nombre}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-stone-600 mb-0.5">
-                    Moneda Preferida <span className="text-red-500">*</span>
-                  </label>
-                  <select
-                    value={formMoneda}
-                    onChange={(e) => setFormMoneda(e.target.value)}
-                    required
-                    className="w-full rounded-xl border border-stone-300 p-2 text-xs"
-                  >
-                    {monedasDisponibles.map((m) => (
-                      <option key={m} value={m}>{m}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
+                      <div className="max-h-40 overflow-y-auto rounded-xl border border-stone-200 bg-white divide-y divide-stone-100">
+                        {filteredExistingStudents.length === 0 ? (
+                          <div className="p-3 text-center text-[11px] text-stone-400">
+                            No se encontraron alumnas con "{linkSearchQuery}".
+                          </div>
+                        ) : (
+                          filteredExistingStudents.map((student) => {
+                            const isSelected = student.codigo === linkTargetStudentCode;
+                            const isSuggested = candidateCodeSet.has(student.codigo);
+                            return (
+                              <button
+                                key={student.codigo}
+                                type="button"
+                                onClick={() => {
+                                  const shouldReactivate = student.activa === 0;
+                                  setReactivateLinkedStudent(shouldReactivate);
+                                  applyLinkedStudentForm(
+                                    student,
+                                    validatingRegistration,
+                                    updateContactFromRegistration,
+                                    updateNameFromRegistration,
+                                    shouldReactivate
+                                  );
+                                }}
+                                className={`w-full flex items-center justify-between px-3 py-2 text-left transition cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-emerald-50 text-emerald-950'
+                                    : 'hover:bg-stone-50 text-stone-800'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="font-mono font-bold text-rose-600">{student.codigo}</span>
+                                    <span className="font-bold truncate">{student.nombre_completo}</span>
+                                    {isSuggested && (
+                                      <span className="rounded-full bg-amber-100 text-amber-800 px-1.5 py-0.5 text-[9px] font-bold">
+                                        ✨ Sugerida
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[10px] text-stone-500 truncate">
+                                    {student.email || 'Sin email'} • {student.telefono_whatsapp || 'Sin WhatsApp'}
+                                  </div>
+                                </div>
+                                <span
+                                  className={`shrink-0 ml-2 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                    student.activa === 1
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'bg-stone-200 text-stone-700'
+                                  }`}
+                                >
+                                  {student.activa === 1 ? '✅ Activa' : '⏸️ Inactiva'}
+                                </span>
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-[11px] font-semibold text-stone-600 mb-0.5">
-                    Cuota Mensual Pactada <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    step="any"
-                    value={formCuota}
-                    onChange={(e) => setFormCuota(Number(e.target.value))}
-                    required
-                    className="w-full rounded-xl border border-stone-300 p-2 text-xs font-bold"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-stone-600 mb-0.5">
-                    Día de Cobro (1-31) <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    max="31"
-                    value={formDia}
-                    onChange={(e) => setFormDia(Number(e.target.value))}
-                    required
-                    className="w-full rounded-xl border border-stone-300 p-2 text-xs"
-                  />
-                </div>
-              </div>
+                    {selectedTarget && (
+                      <div className="rounded-2xl border border-stone-200 bg-stone-50 p-3 space-y-2.5">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-bold text-stone-900">
+                            Historial preservado para #{selectedTarget.codigo}
+                          </span>
+                          <span className="rounded-full bg-white border border-stone-200 px-2 py-0.5 text-[10px] font-semibold text-stone-600">
+                            {linkedPaymentCount} pago(s) • {priorRegistrationsCount} ficha(s) previa(s)
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-stone-600 leading-snug">
+                          Se conservará el código <strong>{selectedTarget.codigo}</strong>, su fecha de inicio ({selectedTarget.fecha_inicio}) y todos sus pagos. Su ficha anterior pasará a <strong>Historial Anterior</strong> y la nueva quedará como <strong>Ficha Vigente</strong>.
+                        </p>
 
-              <div>
-                <label className="block text-[11px] font-semibold text-stone-600 mb-0.5">
-                  Notas / Observaciones <span className="text-stone-400 font-normal">(Opcional)</span>
-                </label>
-                <textarea
-                  rows={2}
-                  value={formNotas}
-                  onChange={(e) => setFormNotas(e.target.value)}
-                  placeholder="Detalles sobre entrenamiento, horarios o acuerdos especiales..."
-                  className="w-full rounded-xl border border-stone-300 p-2 text-xs"
-                />
-              </div>
+                        <div className="space-y-1.5 pt-1 border-t border-stone-200">
+                          {selectedTarget.activa === 0 && (
+                            <label className="flex items-center gap-2 text-[11px] font-bold text-emerald-800 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={reactivateLinkedStudent}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  setReactivateLinkedStudent(checked);
+                                  setFormActiva(checked ? 1 : 0);
+                                }}
+                                className="rounded border-stone-300 text-emerald-600"
+                              />
+                              <span>Reactivar alumna automáticamente (Inactiva → Activa)</span>
+                            </label>
+                          )}
+
+                          <label className="flex items-center gap-2 text-[11px] font-semibold text-stone-700 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={updateContactFromRegistration}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setUpdateContactFromRegistration(checked);
+                                applyLinkedStudentForm(
+                                  selectedTarget,
+                                  validatingRegistration,
+                                  checked,
+                                  updateNameFromRegistration,
+                                  reactivateLinkedStudent
+                                );
+                              }}
+                              className="rounded border-stone-300 text-rose-600"
+                            />
+                            <span>Actualizar correo y WhatsApp desde la nueva ficha</span>
+                          </label>
+
+                          {normalizeText(selectedTarget.nombre_completo) !==
+                            normalizeText(validatingRegistration.nombre_completo) && (
+                            <label className="flex items-center gap-2 text-[11px] font-semibold text-stone-700 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={updateNameFromRegistration}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  setUpdateNameFromRegistration(checked);
+                                  applyLinkedStudentForm(
+                                    selectedTarget,
+                                    validatingRegistration,
+                                    updateContactFromRegistration,
+                                    checked,
+                                    reactivateLinkedStudent
+                                  );
+                                }}
+                                className="rounded border-stone-300 text-rose-600"
+                              />
+                              <span>
+                                Actualizar nombre del padrón a <strong>"{validatingRegistration.nombre_completo}"</strong>
+                              </span>
+                            </label>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* STUDENT PROFILE FIELDS (shown always in create/edit, or once a target student is selected in link mode) */}
+              {(!validatingRegistration || validationMode === 'create' || Boolean(linkTargetStudentCode)) && (
+                <>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-stone-600 mb-0.5">
+                        Código <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        value={formCod}
+                        onChange={(e) => setFormCod(e.target.value)}
+                        required
+                        disabled={Boolean(validatingRegistration && validationMode === 'link')}
+                        className="w-full rounded-xl border border-stone-300 p-2 text-xs font-mono font-bold disabled:bg-stone-100 disabled:text-stone-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-stone-600 mb-0.5">
+                        Estado <span className="text-red-500">*</span>
+                      </label>
+                      <select
+                        value={formActiva}
+                        onChange={(e) => {
+                          const val = Number(e.target.value);
+                          setFormActiva(val);
+                          if (validatingRegistration && validationMode === 'link') {
+                            setReactivateLinkedStudent(val === 1);
+                          }
+                        }}
+                        required
+                        className="w-full rounded-xl border border-stone-300 p-2 text-xs font-bold"
+                      >
+                        <option value={1}>✅ Activa</option>
+                        <option value={0}>⏸️ Inactiva</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-stone-600 mb-0.5">
+                      Nombre Completo <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      value={formNombre}
+                      onChange={(e) => setFormNombre(e.target.value)}
+                      required
+                      placeholder="Ej: Ana García"
+                      className="w-full rounded-xl border border-stone-300 p-2 text-xs"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-stone-600 mb-0.5">
+                        Correo Electrónico (Email) <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        type="email"
+                        value={formEmail}
+                        onChange={(e) => setFormEmail(e.target.value)}
+                        required
+                        placeholder="alumna@gmail.com"
+                        className="w-full rounded-xl border border-stone-300 p-2 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-stone-600 mb-0.5">
+                        Teléfono WhatsApp <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        value={formTel}
+                        onChange={(e) => setFormTel(e.target.value)}
+                        required
+                        placeholder="+1 305 555 0101"
+                        className="w-full rounded-xl border border-stone-300 p-2 text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-stone-600 mb-0.5">
+                        País <span className="text-red-500">*</span>
+                      </label>
+                      <select
+                        value={formPais}
+                        onChange={(e) => {
+                          const pId = Number(e.target.value);
+                          setFormPais(pId);
+                          const p = mapaPaises.get(pId);
+                          if (p) {
+                            setFormMoneda(p.moneda_defecto);
+                            if (p.moneda_defecto === 'ARS') setFormCuota(40000);
+                            else setFormCuota(40);
+                          }
+                        }}
+                        required
+                        className="w-full rounded-xl border border-stone-300 p-2 text-xs"
+                      >
+                        {paises.map((p) => (
+                          <option key={p.id} value={p.id}>{p.bandera} {p.nombre}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-stone-600 mb-0.5">
+                        Moneda Preferida <span className="text-red-500">*</span>
+                      </label>
+                      <select
+                        value={formMoneda}
+                        onChange={(e) => setFormMoneda(e.target.value)}
+                        required
+                        className="w-full rounded-xl border border-stone-300 p-2 text-xs"
+                      >
+                        {monedasDisponibles.map((m) => (
+                          <option key={m} value={m}>{m}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-stone-600 mb-0.5">
+                        Cuota Mensual Pactada <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        step="any"
+                        value={formCuota}
+                        onChange={(e) => setFormCuota(Number(e.target.value))}
+                        required
+                        className="w-full rounded-xl border border-stone-300 p-2 text-xs font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-stone-600 mb-0.5">
+                        Día de Cobro (1-31) <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="31"
+                        value={formDia}
+                        onChange={(e) => setFormDia(Number(e.target.value))}
+                        required
+                        className="w-full rounded-xl border border-stone-300 p-2 text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-stone-600 mb-0.5">
+                      Notas / Observaciones <span className="text-stone-400 font-normal">(Opcional)</span>
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={formNotas}
+                      onChange={(e) => setFormNotas(e.target.value)}
+                      placeholder="Detalles sobre entrenamiento, horarios o acuerdos especiales..."
+                      className="w-full rounded-xl border border-stone-300 p-2 text-xs"
+                    />
+                  </div>
+                </>
+              )}
 
               <div className="flex gap-2 pt-2 border-t">
                 <button
                   type="button"
-                  onClick={() => {
-                    setModalAlumna(false);
-                    setValidatingRegistrationId(null);
-                    setStudentFormError('');
-                  }}
+                  onClick={resetValidationModalState}
                   className="flex-1 rounded-xl border border-stone-300 py-2.5 font-bold text-stone-700 cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 rounded-xl bg-rose-600 py-2.5 font-bold text-white hover:bg-rose-700 cursor-pointer"
+                  disabled={Boolean(validatingRegistration && validationMode === 'link' && !linkTargetStudentCode)}
+                  className={`flex-1 rounded-xl py-2.5 font-bold text-white transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                    validatingRegistration && validationMode === 'link'
+                      ? 'bg-emerald-600 hover:bg-emerald-700'
+                      : 'bg-rose-600 hover:bg-rose-700'
+                  }`}
                 >
-                  {validatingRegistrationId ? 'Validar y Guardar Alumna' : 'Guardar Alumna'}
+                  {validatingRegistration
+                    ? validationMode === 'link'
+                      ? formActiva === 1
+                        ? 'Vincular y Guardar Alumna'
+                        : 'Vincular Ficha al Perfil'
+                      : 'Validar y Crear Nueva Alumna'
+                    : 'Guardar Alumna'}
                 </button>
               </div>
             </form>
@@ -6218,6 +6926,137 @@ export default function CRMApp() {
           </div>
         </div>
       )}
+
+      {/* ============================================================== */}
+      {/* MODAL: STUDENT VERSIONED MEDICAL HISTORY                       */}
+      {/* ============================================================== */}
+      {studentHistoryModalCode && (() => {
+        const studentRecord = alumnas.find((a) => a.codigo === studentHistoryModalCode);
+        const versionList = studentRegistrationsMap.get(studentHistoryModalCode) || [];
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+            <div className="w-full max-w-2xl rounded-3xl bg-white p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto text-xs">
+              <div className="flex items-center justify-between border-b pb-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="rounded-lg bg-rose-50 px-2 py-0.5 font-mono text-xs font-bold text-rose-700">
+                      #{studentHistoryModalCode}
+                    </span>
+                    <h3 className="text-sm font-black text-stone-900">
+                      Historial Médico de {studentRecord?.nombre_completo || 'Alumna'}
+                    </h3>
+                  </div>
+                  <p className="text-[11px] text-stone-500 mt-0.5">
+                    {versionList.length} {versionList.length === 1 ? 'ficha registrada' : 'fichas registradas'} — compara evolución física, alergias, lesiones y medicamentos.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setStudentHistoryModalCode(null)}
+                  className="text-stone-400 hover:text-stone-600 text-sm cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+
+              {versionList.length === 0 ? (
+                <div className="py-8 text-center text-stone-400">
+                  Esta alumna aún no tiene fichas médicas vinculadas.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {versionList.map((reg, index) => {
+                    const isCurrent = reg.is_current_record === true || (reg.is_current_record !== false && index === 0);
+                    return (
+                      <div
+                        key={reg.id}
+                        className={`rounded-2xl border p-4 space-y-2.5 ${
+                          isCurrent
+                            ? 'border-emerald-300 bg-emerald-50/40'
+                            : 'border-stone-200 bg-stone-50/70'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span
+                              className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                                isCurrent
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-stone-300 text-stone-700'
+                              }`}
+                            >
+                              {isCurrent ? '🩺 Ficha Vigente' : '📁 Historial Anterior'}
+                            </span>
+                            <span className="font-mono text-[11px] font-bold text-stone-700">
+                              {reg.fecha_registro}
+                            </span>
+                            <span className="text-[11px] text-stone-500">• {reg.nombre_completo}</span>
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setStudentHistoryModalCode(null);
+                                setFichaModal(reg);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg bg-white border border-stone-300 px-2.5 py-1 text-[11px] font-bold text-stone-700 hover:bg-stone-50 cursor-pointer"
+                            >
+                              <Eye size={12} />
+                              <span>Ver Completa</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => exportarFichaIndividualPDF(reg)}
+                              className="inline-flex items-center gap-1 rounded-lg bg-white border border-stone-300 px-2.5 py-1 text-[11px] font-bold text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            >
+                              <Printer size={12} />
+                              <span>PDF</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                          <div className="rounded-xl bg-white/90 border border-stone-200/80 p-2.5">
+                            <span className="block text-[10px] font-bold uppercase text-stone-400">Contextura & Meta</span>
+                            <p className="font-bold text-stone-800 mt-0.5">
+                              {reg.altura} • {reg.peso} (Talla {reg.talla_remera})
+                            </p>
+                            <p className="text-rose-700 font-semibold">{reg.objetivo_principal}</p>
+                          </div>
+
+                          <div className="rounded-xl bg-white/90 border border-stone-200/80 p-2.5">
+                            <span className="block text-[10px] font-bold uppercase text-stone-400">Alergias / Lesiones / Medicación</span>
+                            <p className="text-stone-800 mt-0.5">
+                              <strong>Alergias:</strong> {reg.alergias || 'Ninguna'}
+                            </p>
+                            <p className="text-stone-700">
+                              <strong>Lesiones:</strong> {reg.lesiones_desde_cuando || reg.detalle_lesiones || reg.problemas_musculares_oseos || 'No'}
+                            </p>
+                            <p className="text-stone-700">
+                              <strong>Medicación:</strong> {reg.medicamentos_detalle || reg.detalle_medicamentos || reg.toma_medicamentos || 'No'}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="flex justify-end pt-2 border-t">
+                <button
+                  type="button"
+                  onClick={() => setStudentHistoryModalCode(null)}
+                  className="rounded-xl border border-stone-300 px-4 py-2 font-bold text-stone-700 hover:bg-stone-50 cursor-pointer"
+                >
+                  Cerrar
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

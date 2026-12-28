@@ -9,6 +9,8 @@ export interface FichaRegistro {
   finalizado: boolean;
   validated?: boolean;
   linked_student_code?: string;
+  is_current_record?: boolean;
+  archived_at?: string;
 
   // Col 1: Marca temporal
   fecha_registro: string;

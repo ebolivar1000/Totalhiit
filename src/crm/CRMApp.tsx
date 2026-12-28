@@ -156,6 +156,41 @@ export interface RegistroAuditoria {
   monto_nuevo?: string;
 }
 
+export interface ProspectContact {
+  id: string;
+  fullName: string;
+  email?: string;
+  whatsapp?: string;
+  countryName?: string;
+  source: 'TRIAL_FORM' | 'MANUAL';
+  notes?: string;
+  createdAt: string;
+}
+
+type RevenuePeriodFilter = 'current_year' | 'current_month' | 'last_year' | 'last_12_months';
+type ReminderAudienceFilter = 'ALL' | 'ACTIVE' | 'INACTIVE' | 'PROSPECT';
+type ReminderMessageMode = 'PAYMENT' | 'PROMO';
+
+interface ReminderRecipient {
+  id: string;
+  audience: 'ACTIVE' | 'INACTIVE' | 'PROSPECT';
+  codeOrTag: string;
+  fullName: string;
+  firstName: string;
+  email?: string;
+  whatsapp?: string;
+  countryLabel: string;
+  billingDay?: number;
+  amount?: number;
+  currency?: string;
+  daysRemaining?: number;
+  dueStatus?: 'VENCE_HOY' | 'VENCIDO' | 'PROXIMO' | 'AL_DIA';
+  source?: 'TRIAL_FORM' | 'MANUAL';
+  notes?: string;
+  studentRef?: Alumna;
+  prospectRef?: ProspectContact;
+}
+
 // ==============================================================================
 // DATOS MAESTROS INICIALES CERTIFICADOS (DEL EXCEL JUNIO 2026)
 // ==============================================================================
@@ -328,6 +363,22 @@ Para mantener habilitado tu plan, clases en video y acompañamiento sin interrup
 Equipo TotalHIIT
 {enlace_pago}`;
 
+const DEFAULT_PROMO_TEMPLATE = `¡Hola {nombre}! 🌟 Te saluda Valentina de TOTALHIIT.
+
+Queremos invitarte a aprovechar nuestra promoción especial actual para entrenar juntas y sentirte más fuerte, ágil y con energía real después de los 40. 💪✨
+
+🔥 Clases en vivo + comunidad + acompañamiento cercano adaptado a tu ritmo.
+
+Si quieres que te cuente los detalles del cupo promocional de este mes o reservar tu lugar, respóndeme este mensaje y lo coordinamos juntas.
+
+¡Te esperamos con toda la energía! ❤️
+Valentina — Equipo TotalHIIT
+{enlace_pago}`;
+
+const STORAGE_KEY_PROSPECTS = 'totalhiit_crm_prospects_v1';
+const STORAGE_KEY_PROMO_TEMPLATE = 'totalhiit_crm_promo_template_v1';
+const STORAGE_KEY_SHOW_REVENUE = 'totalhiit_crm_show_revenue_v1';
+
 const EMAILS_ADMIN_AUTORIZADOS = [
   'ebolivar1000@gmail.com',
   'caribialabs@gmail.com',
@@ -486,6 +537,33 @@ export default function CRMApp() {
     return localStorage.getItem(LLAVE_STORAGE_PLANTILLA) || PLANTILLA_RECORDATORIO_DEFECTO;
   });
 
+  // Prospects (manual leads) & Promotional Campaign Template (persisted in Cloudflare KV)
+  const [prospects, setProspects] = useState<ProspectContact[]>(() => {
+    const raw = localStorage.getItem(STORAGE_KEY_PROSPECTS);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      } catch {}
+    }
+    return [];
+  });
+
+  const [promoTemplate, setPromoTemplate] = useState<string>(() => {
+    return localStorage.getItem(STORAGE_KEY_PROMO_TEMPLATE) || DEFAULT_PROMO_TEMPLATE;
+  });
+
+  // Header Revenue KPI Period Selector (default: current year) & Privacy Eye Toggle
+  const [revenuePeriod, setRevenuePeriod] = useState<RevenuePeriodFilter>('current_year');
+  const [showRevenueAmount, setShowRevenueAmount] = useState<boolean>(() => {
+    const saved = localStorage.getItem(STORAGE_KEY_SHOW_REVENUE);
+    return saved === null ? true : saved === '1';
+  });
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEY_SHOW_REVENUE, showRevenueAmount ? '1' : '0');
+  }, [showRevenueAmount]);
+
   // Persistencia LocalStorage
   useEffect(() => {
     localStorage.setItem(LLAVE_STORAGE_PAISES, JSON.stringify(paises));
@@ -511,6 +589,14 @@ export default function CRMApp() {
     localStorage.setItem(LLAVE_STORAGE_PLANTILLA, plantillaMsg);
   }, [plantillaMsg]);
 
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEY_PROSPECTS, JSON.stringify(prospects));
+  }, [prospects]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEY_PROMO_TEMPLATE, promoTemplate);
+  }, [promoTemplate]);
+
   // ============================================================================
   // SINCRONIZACIÓN EN LA NUBE (CLOUDFLARE WORKERS KV) - PERSISTENCIA ROBUSTA
   // ============================================================================
@@ -531,6 +617,8 @@ export default function CRMApp() {
     fichas,
     logsAuditoria,
     plantillaMsg,
+    prospects,
+    promoTemplate,
   });
 
   const latestPayloadRef = useRef<CrmStatePayload>(getCurrentPayload());
@@ -545,6 +633,12 @@ export default function CRMApp() {
     setFichas(payload.fichas);
     setLogsAuditoria(payload.logsAuditoria);
     setPlantillaMsg(payload.plantillaMsg);
+    if (Array.isArray(payload.prospects)) {
+      setProspects(payload.prospects);
+    }
+    if (typeof payload.promoTemplate === 'string' && payload.promoTemplate.trim()) {
+      setPromoTemplate(payload.promoTemplate);
+    }
     latestPayloadRef.current = payload;
     setTimeout(() => {
       isRemoteApplyingRef.current = false;
@@ -745,7 +839,7 @@ export default function CRMApp() {
         window.clearTimeout(saveTimerRef.current);
       }
     };
-  }, [paises, alumnas, ingresos, egresos, fichas, logsAuditoria, plantillaMsg]);
+  }, [paises, alumnas, ingresos, egresos, fichas, logsAuditoria, plantillaMsg, prospects, promoTemplate]);
 
 
   // Mapa de Países
@@ -1056,13 +1150,32 @@ export default function CRMApp() {
   const [textoMsg, setTextoMsg] = useState('');
   const [copiado, setCopiado] = useState(false);
 
-  // Centro de Recordatorios Masivos
+  // Centro de Recordatorios Masivos & Campañas (Active, Inactive & Prospects)
+  const [reminderAudience, setReminderAudience] = useState<ReminderAudienceFilter>('ALL');
+  const [reminderMessageMode, setReminderMessageMode] = useState<ReminderMessageMode>('PAYMENT');
+  const [reminderSearchQuery, setReminderSearchQuery] = useState<string>('');
   const [filtroLoteVenc, setFiltroLoteVenc] = useState<'todos' | 'vencidas' | 'vence_hoy' | 'proximos_7d' | 'dia_especifico'>('todos');
   const [diaFiltroLote, setDiaFiltroLote] = useState<number>(1);
   const [alumnasSeleccionadas, setAlumnasSeleccionadas] = useState<Set<string>>(new Set());
   const [enviadosSesion, setEnviadosSesion] = useState<Set<string>>(new Set());
   const [modalEditarPlantilla, setModalEditarPlantilla] = useState(false);
+  const [editingTemplateKind, setEditingTemplateKind] = useState<ReminderMessageMode>('PAYMENT');
   const [textoPlantillaTemp, setTextoPlantillaTemp] = useState('');
+  const [showPreviewModal, setShowPreviewModal] = useState(false);
+  const [previewRecipientId, setPreviewRecipientId] = useState<string>('');
+  const [showBulkEmailModal, setShowBulkEmailModal] = useState(false);
+  const [bulkEmailSubject, setBulkEmailSubject] = useState('');
+  const [bulkEmailCopiedField, setBulkEmailCopiedField] = useState<'none' | 'emails' | 'body'>('none');
+  const [showBulkWhatsAppModal, setShowBulkWhatsAppModal] = useState(false);
+  const [bulkWhatsAppCopied, setBulkWhatsAppCopied] = useState(false);
+  const [showProspectModal, setShowProspectModal] = useState(false);
+  const [editingProspect, setEditingProspect] = useState<ProspectContact | null>(null);
+  const [prospectName, setProspectName] = useState('');
+  const [prospectEmail, setProspectEmail] = useState('');
+  const [prospectWhatsApp, setProspectWhatsApp] = useState('');
+  const [prospectCountry, setProspectCountry] = useState('');
+  const [prospectNotes, setProspectNotes] = useState('');
+  const [prospectFormError, setProspectFormError] = useState('');
 
   // Seguridad / Clave
   const [nuevaClave, setNuevaClave] = useState('');
@@ -1388,53 +1501,260 @@ export default function CRMApp() {
     });
   }, [alumnas, mapaPaises, busquedaVenc, filtroEstadoVenc, ordenVenc]);
 
-  // Lista para Recordatorios Masivos (Filtrada y Ordenada Dinámicamente)
-  const alumnasParaRecordatorios = useMemo(() => {
-    const filtradas = alertasVencimiento.filter((item) => {
-      if (item.alumna.activa !== 1) return false;
-      if (filtroLoteVenc === 'vencidas') return item.estado === 'VENCIDO';
-      if (filtroLoteVenc === 'vence_hoy') return item.estado === 'VENCE_HOY';
-      if (filtroLoteVenc === 'proximos_7d') return item.estado === 'PROXIMO';
-      if (filtroLoteVenc === 'dia_especifico') return item.diaCobro === Number(diaFiltroLote);
+  // Header Revenue KPI Calculation (Current Year default, Current Month, Last Year, Last 12 Months)
+  const headerRevenueMetrics = useMemo(() => {
+    const now = new Date();
+    const currentYear = now.getFullYear();
+    const currentMonth = now.getMonth() + 1;
+    const cutoff12m = new Date(currentYear, now.getMonth() - 11, 1);
+
+    const matching = ingresos.filter((inc) => {
+      const parsedDate = inc.fecha_pago ? new Date(`${inc.fecha_pago}T00:00:00`) : null;
+      const year = inc.anio_periodo || (parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate.getFullYear() : 0);
+      const month = inc.mes_periodo || (parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate.getMonth() + 1 : 0);
+
+      if (revenuePeriod === 'current_year') {
+        return year === currentYear;
+      }
+      if (revenuePeriod === 'current_month') {
+        return year === currentYear && month === currentMonth;
+      }
+      if (revenuePeriod === 'last_year') {
+        return year === currentYear - 1;
+      }
+      // last_12_months
+      const recordDate = year && month ? new Date(year, month - 1, 1) : parsedDate;
+      return Boolean(recordDate && recordDate >= cutoff12m && recordDate <= now);
+    });
+
+    const totalUsd = matching.reduce((acc, inc) => acc + (inc.usd_equivalente || 0), 0);
+    return {
+      totalUsd,
+      count: matching.length,
+    };
+  }, [ingresos, revenuePeriod]);
+
+  // Unified Recipients Directory for Reminders & Campaigns (Active, Inactive, and Prospects)
+  const allReminderRecipients = useMemo<ReminderRecipient[]>(() => {
+    const list: ReminderRecipient[] = [];
+
+    // 1. Active students (with billing cycle info from alertasVencimiento)
+    for (const item of alertasVencimiento) {
+      if (item.alumna.activa !== 1) continue;
+      const al = item.alumna;
+      list.push({
+        id: `student:${al.codigo}`,
+        audience: 'ACTIVE',
+        codeOrTag: al.codigo,
+        fullName: al.nombre_completo,
+        firstName: al.nombre_completo.split(' ')[0] || al.nombre_completo,
+        email: al.email,
+        whatsapp: al.telefono_whatsapp,
+        countryLabel: item.pais ? `${item.pais.bandera} ${item.pais.nombre}` : '🌍 —',
+        billingDay: item.diaCobro,
+        amount: item.montoEst,
+        currency: item.moneda,
+        daysRemaining: item.diasRestantes,
+        dueStatus: item.estado,
+        studentRef: al,
+      });
+    }
+
+    // 2. Inactive students (for reactivation & promotions)
+    for (const al of alumnas) {
+      if (al.activa !== 0) continue;
+      const pais = mapaPaises.get(al.pais_id);
+      list.push({
+        id: `student:${al.codigo}`,
+        audience: 'INACTIVE',
+        codeOrTag: al.codigo,
+        fullName: al.nombre_completo,
+        firstName: al.nombre_completo.split(' ')[0] || al.nombre_completo,
+        email: al.email,
+        whatsapp: al.telefono_whatsapp,
+        countryLabel: pais ? `${pais.bandera} ${pais.nombre}` : '🌍 —',
+        billingDay: al.dia_de_pago,
+        amount: al.cuota_mensual,
+        currency: al.moneda_preferida,
+        studentRef: al,
+      });
+    }
+
+    // 3. Prospects from unactivated trial/registration forms (fichas not in roster)
+    const seenProspectKeys = new Set<string>();
+    for (const reg of fichas) {
+      if (isRegistrationInRoster(reg, alumnas)) continue;
+      const key = normalizeText(reg.email) || extractPhoneTail(reg.telefono_whatsapp) || reg.id;
+      if (key && seenProspectKeys.has(key)) continue;
+      if (key) seenProspectKeys.add(key);
+
+      const fullName = (reg.nombre_completo || `${reg.nombre || ''} ${reg.apellido || ''}`).trim() || 'Sin nombre';
+      list.push({
+        id: `form:${reg.id}`,
+        audience: 'PROSPECT',
+        codeOrTag: 'FORM',
+        fullName,
+        firstName: (reg.nombre || fullName.split(' ')[0] || fullName).trim(),
+        email: reg.email,
+        whatsapp: reg.telefono_whatsapp,
+        countryLabel: reg.localidad_pais || '🌎 Formulario',
+        source: 'TRIAL_FORM',
+        notes: reg.objetivo_principal,
+      });
+    }
+
+    // 4. Manually added prospects by Valentina / Admins
+    for (const prospect of prospects) {
+      list.push({
+        id: `prospect:${prospect.id}`,
+        audience: 'PROSPECT',
+        codeOrTag: 'LEAD',
+        fullName: prospect.fullName,
+        firstName: prospect.fullName.split(' ')[0] || prospect.fullName,
+        email: prospect.email,
+        whatsapp: prospect.whatsapp,
+        countryLabel: prospect.countryName || '🌎 Manual',
+        source: prospect.source,
+        notes: prospect.notes,
+        prospectRef: prospect,
+      });
+    }
+
+    return list;
+  }, [alertasVencimiento, alumnas, mapaPaises, fichas, prospects]);
+
+  const audienceCounts = useMemo(() => {
+    let active = 0;
+    let inactive = 0;
+    let prospect = 0;
+    for (const rec of allReminderRecipients) {
+      if (rec.audience === 'ACTIVE') active += 1;
+      else if (rec.audience === 'INACTIVE') inactive += 1;
+      else prospect += 1;
+    }
+    return { all: allReminderRecipients.length, active, inactive, prospect };
+  }, [allReminderRecipients]);
+
+  // Filtered & Sorted Recipients for Reminders & Campaigns
+  const filteredReminderRecipients = useMemo(() => {
+    const query = normalizeText(reminderSearchQuery);
+    const filtered = allReminderRecipients.filter((rec) => {
+      if (reminderAudience !== 'ALL' && rec.audience !== reminderAudience) return false;
+
+      if (reminderAudience === 'ACTIVE') {
+        if (filtroLoteVenc === 'vencidas' && rec.dueStatus !== 'VENCIDO') return false;
+        if (filtroLoteVenc === 'vence_hoy' && rec.dueStatus !== 'VENCE_HOY') return false;
+        if (filtroLoteVenc === 'proximos_7d' && rec.dueStatus !== 'PROXIMO') return false;
+        if (filtroLoteVenc === 'dia_especifico' && rec.billingDay !== Number(diaFiltroLote)) return false;
+      }
+
+      if (query) {
+        const hay = `${rec.fullName} ${rec.codeOrTag} ${rec.email || ''} ${rec.whatsapp || ''} ${rec.countryLabel} ${rec.notes || ''}`;
+        if (!normalizeText(hay).includes(query)) return false;
+      }
       return true;
     });
 
     const dir = sortDirRecordatorios === 'asc' ? 1 : -1;
-    return filtradas.sort((a, b) => {
+    return filtered.sort((a, b) => {
       if (sortColRecordatorios === 'codigo') {
-        return dir * a.alumna.codigo.localeCompare(b.alumna.codigo, undefined, { numeric: true });
+        return dir * a.codeOrTag.localeCompare(b.codeOrTag, undefined, { numeric: true });
       }
       if (sortColRecordatorios === 'nombre') {
-        return dir * a.alumna.nombre_completo.localeCompare(b.alumna.nombre_completo, 'es', { sensitivity: 'base' });
+        return dir * a.fullName.localeCompare(b.fullName, 'es', { sensitivity: 'base' });
       }
       if (sortColRecordatorios === 'pais') {
-        return dir * (a.pais?.nombre || '').localeCompare(b.pais?.nombre || '', 'es', { sensitivity: 'base' });
+        return dir * a.countryLabel.localeCompare(b.countryLabel, 'es', { sensitivity: 'base' });
       }
       if (sortColRecordatorios === 'diaCobro') {
-        return dir * (a.diaCobro - b.diaCobro);
+        return dir * ((a.billingDay ?? 99) - (b.billingDay ?? 99));
       }
       if (sortColRecordatorios === 'cuota') {
-        return dir * ((a.montoEst || 0) - (b.montoEst || 0));
+        return dir * ((a.amount ?? 0) - (b.amount ?? 0));
       }
       if (sortColRecordatorios === 'estadoVencimiento') {
-        const p = { VENCE_HOY: 0, VENCIDO: 1, PROXIMO: 2, AL_DIA: 3 };
-        return dir * (p[a.estado] - p[b.estado]);
+        const rank = (r: ReminderRecipient) => {
+          if (r.audience === 'PROSPECT') return 5;
+          if (r.audience === 'INACTIVE') return 4;
+          const p = { VENCE_HOY: 0, VENCIDO: 1, PROXIMO: 2, AL_DIA: 3 };
+          return r.dueStatus ? p[r.dueStatus] : 3;
+        };
+        return dir * (rank(a) - rank(b));
       }
       if (sortColRecordatorios === 'estadoEnvio') {
-        const ea = enviadosSesion.has(a.alumna.codigo) ? 1 : 0;
-        const eb = enviadosSesion.has(b.alumna.codigo) ? 1 : 0;
+        const ea = enviadosSesion.has(a.id) ? 1 : 0;
+        const eb = enviadosSesion.has(b.id) ? 1 : 0;
         return dir * (ea - eb);
       }
       return 0;
     });
-  }, [alertasVencimiento, filtroLoteVenc, diaFiltroLote, sortColRecordatorios, sortDirRecordatorios, enviadosSesion]);
+  }, [
+    allReminderRecipients,
+    reminderAudience,
+    reminderSearchQuery,
+    filtroLoteVenc,
+    diaFiltroLote,
+    sortColRecordatorios,
+    sortDirRecordatorios,
+    enviadosSesion,
+  ]);
 
-  // Inicializar selección masiva cuando cambia el filtro
+  // Sync bulk selection whenever visible audience list changes
   useEffect(() => {
-    const codigos = new Set<string>();
-    alumnasParaRecordatorios.forEach((item) => codigos.add(item.alumna.codigo));
-    setAlumnasSeleccionadas(codigos);
-  }, [alumnasParaRecordatorios]);
+    const ids = new Set<string>();
+    filteredReminderRecipients.forEach((item) => ids.add(item.id));
+    setAlumnasSeleccionadas(ids);
+  }, [filteredReminderRecipients]);
+
+  const buildCampaignMessage = (
+    recipient: ReminderRecipient,
+    mode: ReminderMessageMode = reminderMessageMode
+  ): string => {
+    if (mode === 'PAYMENT' && recipient.audience === 'ACTIVE' && recipient.studentRef) {
+      return construirMensaje(
+        plantillaMsg,
+        recipient.studentRef,
+        recipient.amount || 40,
+        recipient.currency || 'USD',
+        recipient.billingDay || 1,
+        recipient.daysRemaining ?? 0,
+        recipient.dueStatus || 'AL_DIA'
+      );
+    }
+    const baseTemplate = mode === 'PROMO' ? promoTemplate : plantillaMsg;
+    return baseTemplate
+      .replace(/\{nombre\}/g, recipient.firstName)
+      .replace(/\{nombre_completo\}/g, recipient.fullName)
+      .replace(/\{monto\}/g, recipient.amount ? `${recipient.currency === 'EUR' ? '€' : '$'}${recipient.amount.toLocaleString('es-ES')}` : '')
+      .replace(/\{moneda\}/g, recipient.currency || '')
+      .replace(/\{dia_cobro\}/g, recipient.billingDay ? String(recipient.billingDay) : '')
+      .replace(/\{dias_restantes\}/g, recipient.daysRemaining !== undefined ? String(Math.abs(recipient.daysRemaining)) : '')
+      .replace(/\{estado_detalle\}/g, '')
+      .replace(/\{enlace_pago\}/g, 'https://totalhiit.net/');
+  };
+
+  const buildGenericBroadcastMessage = (mode: ReminderMessageMode = reminderMessageMode): string => {
+    const baseTemplate = mode === 'PROMO' ? promoTemplate : plantillaMsg;
+    return baseTemplate
+      .replace(/\{nombre\}/g, 'amiga')
+      .replace(/\{nombre_completo\}/g, 'comunidad TotalHIIT')
+      .replace(/\{monto\}/g, 'tu cuota')
+      .replace(/\{moneda\}/g, '')
+      .replace(/\{dia_cobro\}/g, 'habitual')
+      .replace(/\{dias_restantes\}/g, '')
+      .replace(/\{estado_detalle\}/g, '')
+      .replace(/\{enlace_pago\}/g, 'https://totalhiit.net/');
+  };
+
+  const handleDeleteProspect = (prospect: ProspectContact) => {
+    if (!window.confirm(`¿Eliminar al cliente potencial "${prospect.fullName}" de tu lista?`)) return;
+    const updatedProspects = prospects.filter((p) => p.id !== prospect.id);
+    setProspects(updatedProspects);
+    persistirCambioInmediato({
+      ...getCurrentPayload(),
+      prospects: updatedProspects,
+    });
+  };
 
   // Ingresos Filtrados
   const ingresosFiltrados = useMemo(() => {
@@ -2564,14 +2884,53 @@ export default function CRMApp() {
               </p>
             </div>
 
-            <div className="flex flex-wrap gap-2">
-              <div className="rounded-2xl border border-white/10 bg-white/10 px-3.5 py-2 text-center backdrop-blur-md">
+            <div className="flex flex-wrap items-stretch gap-2">
+              <div className="rounded-2xl border border-white/10 bg-white/10 px-3.5 py-2 text-center backdrop-blur-md flex flex-col justify-center">
                 <span className="block text-[10px] text-pink-200 font-bold uppercase">Activas</span>
                 <span className="text-xl font-black text-white">{alumnas.filter((a) => a.activa === 1).length}</span>
               </div>
-              <div className="rounded-2xl border border-white/10 bg-white/10 px-3.5 py-2 text-center backdrop-blur-md">
-                <span className="block text-[10px] text-pink-200 font-bold uppercase">Facturado</span>
-                <span className="text-xl font-black text-white">${dashboardData.totalIngresosUSD.toFixed(0)} <span className="text-xs font-normal">USD</span></span>
+              <div className="rounded-2xl border border-white/15 bg-white/10 px-3.5 py-2 backdrop-blur-md min-w-[195px]">
+                <div className="flex items-center justify-between gap-2">
+                  <select
+                    value={revenuePeriod}
+                    onChange={(e) => setRevenuePeriod(e.target.value as RevenuePeriodFilter)}
+                    aria-label="Seleccionar período de facturación"
+                    className="rounded-lg bg-white/15 border border-white/15 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-pink-100 outline-none cursor-pointer hover:bg-white/25 transition"
+                  >
+                    <option value="current_year" className="text-stone-900">
+                      Año actual ({new Date().getFullYear()})
+                    </option>
+                    <option value="current_month" className="text-stone-900">
+                      Mes actual ({NOMBRES_MESES[new Date().getMonth()].slice(0, 3)} {new Date().getFullYear()})
+                    </option>
+                    <option value="last_year" className="text-stone-900">
+                      Último año ({new Date().getFullYear() - 1})
+                    </option>
+                    <option value="last_12_months" className="text-stone-900">
+                      Últimos 12 meses
+                    </option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setShowRevenueAmount((prev) => !prev)}
+                    aria-label={showRevenueAmount ? 'Ocultar monto facturado' : 'Mostrar monto facturado'}
+                    title={showRevenueAmount ? 'Ocultar monto' : 'Mostrar monto'}
+                    className="rounded-lg p-1 text-pink-200 hover:bg-white/15 hover:text-white transition cursor-pointer"
+                  >
+                    {showRevenueAmount ? <Eye size={14} /> : <EyeOff size={14} />}
+                  </button>
+                </div>
+                <div className="mt-1 flex items-baseline justify-between gap-2">
+                  <span className="text-xl font-black text-white tracking-tight">
+                    {showRevenueAmount
+                      ? `$${Math.round(headerRevenueMetrics.totalUsd).toLocaleString('es-ES')}`
+                      : '••••••'}{' '}
+                    <span className="text-xs font-normal text-pink-100">USD</span>
+                  </span>
+                  <span className="text-[10px] text-stone-300 font-semibold">
+                    {headerRevenueMetrics.count} cobros
+                  </span>
+                </div>
               </div>
             </div>
           </div>
@@ -3148,265 +3507,508 @@ export default function CRMApp() {
         {/* ============================================================== */}
         {/* PESTAÑA: CENTRO DE RECORDATORIOS MASIVOS & PLANTILLAS          */}
         {/* ============================================================== */}
-        {tab === 'recordatorios' && (
-          <div className="space-y-4">
-            {/* Cabecera y Personalización de Plantilla */}
-            <div className="rounded-3xl border border-stone-200 bg-white p-5 shadow-xs space-y-4">
-              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-                <div>
-                  <h3 className="text-sm font-bold text-stone-900 flex items-center gap-2">
-                    <Send size={16} className="text-rose-600" />
-                    <span>Centro de Envío de Recordatorios de Pago</span>
-                  </h3>
-                  <p className="text-xs text-stone-500">
-                    Mensajes motivadores de salud +40. Personaliza el texto, filtra por ciclo de cobro y envía masiva o individualmente.
+        {tab === 'recordatorios' && (() => {
+          const selectedRecipients = filteredReminderRecipients.filter((r) => alumnasSeleccionadas.has(r.id));
+          const selectedWithEmail = selectedRecipients.filter((r) => Boolean(r.email && r.email.trim()));
+          const selectedWithWhatsApp = selectedRecipients.filter((r) => Boolean((r.whatsapp || '').replace(/[^\d]/g, '').length >= 6));
+          const activeTemplateText = reminderMessageMode === 'PROMO' ? promoTemplate : plantillaMsg;
+
+          return (
+            <div className="space-y-4">
+              {/* Cabecera, Modo de Mensaje y Acciones de Plantilla / Vista Previa */}
+              <div className="rounded-3xl border border-stone-200 bg-white p-5 shadow-xs space-y-4">
+                <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-stone-900 flex items-center gap-2">
+                      <Send size={16} className="text-rose-600" />
+                      <span>Centro de Recordatorios, Promociones & Clientes Potenciales</span>
+                    </h3>
+                    <p className="text-xs text-stone-500">
+                      Envía recordatorios de pago a activas o promociones a inactivas y clientes potenciales (desde formularios o carga manual) por WhatsApp o Email.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingProspect(null);
+                        setProspectName('');
+                        setProspectEmail('');
+                        setProspectWhatsApp('');
+                        setProspectCountry('');
+                        setProspectNotes('');
+                        setProspectFormError('');
+                        setShowProspectModal(true);
+                      }}
+                      className="flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-700 transition shadow-xs cursor-pointer"
+                    >
+                      <UserPlus size={13} />
+                      <span>Agregar Cliente Potencial</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const firstRec = selectedRecipients[0] || filteredReminderRecipients[0] || allReminderRecipients[0];
+                        setPreviewRecipientId(firstRec?.id || '');
+                        setShowPreviewModal(true);
+                      }}
+                      className="flex items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-xs font-bold text-stone-700 hover:bg-stone-50 transition cursor-pointer"
+                    >
+                      <Eye size={13} className="text-rose-600" />
+                      <span>Vista Previa</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingTemplateKind(reminderMessageMode);
+                        setTextoPlantillaTemp(activeTemplateText);
+                        setModalEditarPlantilla(true);
+                      }}
+                      className="flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100 transition cursor-pointer"
+                    >
+                      <Edit2 size={13} />
+                      <span>Personalizar Mensaje</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Selector de Tipo de Mensaje (Pago vs Promoción) */}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-stone-200 bg-stone-50 p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-bold text-stone-600 uppercase tracking-wide">
+                      Tipo de Mensaje:
+                    </span>
+                    <div className="inline-flex rounded-xl bg-stone-200/80 p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setReminderMessageMode('PAYMENT')}
+                        className={`rounded-lg px-3 py-1 text-[11px] font-bold transition cursor-pointer ${
+                          reminderMessageMode === 'PAYMENT'
+                            ? 'bg-white text-rose-700 shadow-2xs'
+                            : 'text-stone-600 hover:text-stone-900'
+                        }`}
+                      >
+                        💳 Recordatorio de Pago
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setReminderMessageMode('PROMO')}
+                        className={`rounded-lg px-3 py-1 text-[11px] font-bold transition cursor-pointer ${
+                          reminderMessageMode === 'PROMO'
+                            ? 'bg-white text-emerald-700 shadow-2xs'
+                            : 'text-stone-600 hover:text-stone-900'
+                        }`}
+                      >
+                        🎉 Promoción / Reactivación
+                      </button>
+                    </div>
+                  </div>
+                  <span className="text-[11px] text-stone-500">
+                    Plantilla activa: <strong className="text-stone-700">{reminderMessageMode === 'PROMO' ? 'Promoción & Reactivación' : 'Cobro de Cuota'}</strong>
+                  </span>
+                </div>
+
+                {/* Resumen de la Plantilla Activa */}
+                <div className="rounded-2xl border border-stone-200 bg-stone-50/70 p-3.5 text-xs text-stone-700">
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="font-bold text-[11px] text-stone-500 uppercase tracking-wide">
+                      Extracto del Mensaje Activo (variables dinámicas aplicadas automáticamente):
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const firstRec = selectedRecipients[0] || filteredReminderRecipients[0] || allReminderRecipients[0];
+                        setPreviewRecipientId(firstRec?.id || '');
+                        setShowPreviewModal(true);
+                      }}
+                      className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
+                    >
+                      Ver Vista Previa Completa →
+                    </button>
+                  </div>
+                  <p className="whitespace-pre-line leading-relaxed font-sans text-stone-600 line-clamp-3">
+                    {activeTemplateText}
                   </p>
                 </div>
-
-                <button
-                  onClick={() => {
-                    setTextoPlantillaTemp(plantillaMsg);
-                    setModalEditarPlantilla(true);
-                  }}
-                  className="flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100 transition"
-                >
-                  <Edit2 size={13} />
-                  <span>Personalizar Mensaje de Cobro</span>
-                </button>
               </div>
 
-              {/* Vista Previa de la Plantilla Actual */}
-              <div className="rounded-2xl border border-stone-200 bg-stone-50 p-3.5 text-xs text-stone-700">
-                <span className="block font-bold text-[11px] text-stone-500 uppercase tracking-wide mb-1">
-                  Plantilla Activa (Variables dinámicas aplicadas en el envío):
-                </span>
-                <p className="whitespace-pre-line leading-relaxed font-sans text-stone-600 line-clamp-3">
-                  {plantillaMsg}
-                </p>
-              </div>
-            </div>
+              {/* Panel de Selector de Audiencia, Filtros y Envío Masivo */}
+              <div className="rounded-3xl border border-stone-200 bg-white p-5 shadow-xs space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 pb-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-bold text-stone-700 flex items-center gap-1">
+                      <Filter size={14} /> Público Objetivo:
+                    </span>
+                    <select
+                      value={reminderAudience}
+                      onChange={(e) => {
+                        const nextAudience = e.target.value as ReminderAudienceFilter;
+                        setReminderAudience(nextAudience);
+                        if (nextAudience === 'INACTIVE' || nextAudience === 'PROSPECT') {
+                          setReminderMessageMode('PROMO');
+                        } else if (nextAudience === 'ACTIVE') {
+                          setReminderMessageMode('PAYMENT');
+                        }
+                      }}
+                      className="rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold outline-none text-stone-800 cursor-pointer"
+                    >
+                      <option value="ALL">🌐 Todas ({audienceCounts.all})</option>
+                      <option value="ACTIVE">✅ Alumnas Activas ({audienceCounts.active})</option>
+                      <option value="INACTIVE">⏸️ Alumnas Inactivas ({audienceCounts.inactive})</option>
+                      <option value="PROSPECT">🌟 Clientes Potenciales ({audienceCounts.prospect})</option>
+                    </select>
 
-            {/* Panel de Selección y Filtro por Ciclo de Pago */}
-            <div className="rounded-3xl border border-stone-200 bg-white p-5 shadow-xs space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 pb-4">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-bold text-stone-700 flex items-center gap-1">
-                    <Filter size={14} /> Filtrar Destinatarias:
-                  </span>
-                  <select
-                    value={filtroLoteVenc}
-                    onChange={(e) => setFiltroLoteVenc(e.target.value as typeof filtroLoteVenc)}
-                    className="rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold outline-none text-stone-800"
-                  >
-                    <option value="todos">Todas las Alumnas Activas</option>
-                    <option value="vencidas">🚨 Solo Vencidas (cobro pendiente)</option>
-                    <option value="vence_hoy">⏰ Solo las que Vencen Hoy</option>
-                    <option value="proximos_7d">⏳ Próximas a vencer (próximos 7 días)</option>
-                    <option value="dia_especifico">📅 Filtrar por Día exacto de pago...</option>
-                  </select>
-
-                  {filtroLoteVenc === 'dia_especifico' && (
-                    <div className="flex items-center gap-1">
-                      <span className="text-xs text-stone-500">Día:</span>
-                      <input
-                        type="number"
-                        min="1"
-                        max="31"
-                        value={diaFiltroLote}
-                        onChange={(e) => setDiaFiltroLote(Number(e.target.value))}
-                        className="w-16 rounded-xl border border-stone-300 px-2 py-1 text-xs text-center font-bold"
-                      />
-                    </div>
-                  )}
-                </div>
-
-                {/* Contador y Acciones Masivas */}
-                <div className="flex items-center gap-2">
-                  <span className="rounded-full bg-stone-100 px-3 py-1 text-xs font-bold text-stone-700">
-                    Seleccionadas: {alumnasSeleccionadas.size} de {alumnasParaRecordatorios.length}
-                  </span>
-
-                  <button
-                    onClick={() => {
-                      if (alumnasSeleccionadas.size === alumnasParaRecordatorios.length) {
-                        setAlumnasSeleccionadas(new Set());
-                      } else {
-                        const todos = new Set<string>();
-                        alumnasParaRecordatorios.forEach((i) => todos.add(i.alumna.codigo));
-                        setAlumnasSeleccionadas(todos);
-                      }
-                    }}
-                    className="flex items-center gap-1 rounded-xl border border-stone-300 px-3 py-1.5 text-xs font-bold text-stone-700 hover:bg-stone-50"
-                  >
-                    {alumnasSeleccionadas.size === alumnasParaRecordatorios.length ? (
+                    {reminderAudience === 'ACTIVE' && (
                       <>
-                        <Square size={13} /> Deseleccionar
-                      </>
-                    ) : (
-                      <>
-                        <CheckSquare size={13} /> Seleccionar Todas
+                        <select
+                          value={filtroLoteVenc}
+                          onChange={(e) => setFiltroLoteVenc(e.target.value as typeof filtroLoteVenc)}
+                          className="rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold outline-none text-stone-800"
+                        >
+                          <option value="todos">Todas las Activas</option>
+                          <option value="vencidas">🚨 Solo Vencidas</option>
+                          <option value="vence_hoy">⏰ Vencen Hoy</option>
+                          <option value="proximos_7d">⏳ Próximas 7 días</option>
+                          <option value="dia_especifico">📅 Día exacto de pago...</option>
+                        </select>
+
+                        {filtroLoteVenc === 'dia_especifico' && (
+                          <div className="flex items-center gap-1">
+                            <span className="text-xs text-stone-500">Día:</span>
+                            <input
+                              type="number"
+                              min="1"
+                              max="31"
+                              value={diaFiltroLote}
+                              onChange={(e) => setDiaFiltroLote(Number(e.target.value))}
+                              className="w-16 rounded-xl border border-stone-300 px-2 py-1 text-xs text-center font-bold"
+                            />
+                          </div>
+                        )}
                       </>
                     )}
-                  </button>
+
+                    <div className="relative">
+                      <Search size={13} className="absolute left-2.5 top-2 text-stone-400" />
+                      <input
+                        type="text"
+                        value={reminderSearchQuery}
+                        onChange={(e) => setReminderSearchQuery(e.target.value)}
+                        placeholder="Buscar nombre, email, WhatsApp..."
+                        className="rounded-xl border border-stone-300 bg-white pl-8 pr-3 py-1.5 text-xs outline-none focus:border-rose-500 w-52"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Contador y Selección Masiva */}
+                  <div className="flex items-center gap-2">
+                    <span className="rounded-full bg-stone-100 px-3 py-1 text-xs font-bold text-stone-700">
+                      Seleccionadas: {selectedRecipients.length} de {filteredReminderRecipients.length}
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (selectedRecipients.length === filteredReminderRecipients.length && filteredReminderRecipients.length > 0) {
+                          setAlumnasSeleccionadas(new Set());
+                        } else {
+                          const allIds = new Set<string>();
+                          filteredReminderRecipients.forEach((r) => allIds.add(r.id));
+                          setAlumnasSeleccionadas(allIds);
+                        }
+                      }}
+                      className="flex items-center gap-1 rounded-xl border border-stone-300 px-3 py-1.5 text-xs font-bold text-stone-700 hover:bg-stone-50 cursor-pointer"
+                    >
+                      {selectedRecipients.length === filteredReminderRecipients.length && filteredReminderRecipients.length > 0 ? (
+                        <>
+                          <Square size={13} /> Deseleccionar
+                        </>
+                      ) : (
+                        <>
+                          <CheckSquare size={13} /> Seleccionar Todas
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </div>
-              </div>
 
-              {/* Botón de Envío Rápido Guiado */}
-              <div className="flex flex-col sm:flex-row items-center justify-between gap-3 rounded-2xl bg-gradient-to-r from-emerald-50 to-teal-50 border border-emerald-200 p-4">
-                <div>
-                  <h4 className="text-xs font-bold text-emerald-900">Envío Rápido Individual & Masivo</h4>
-                  <p className="text-[11px] text-emerald-800">
-                    WhatsApp bloquea la apertura simultánea de múltiples pestañas. Puedes enviar a cada alumna con su botón directo o pulsar el botón siguiente para avanzar alumna por alumna.
-                  </p>
+                {/* Barra de Envío Masivo en 1 Clic (Mismo Email o Mismo WhatsApp) */}
+                <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 rounded-2xl bg-gradient-to-r from-emerald-50 via-teal-50 to-rose-50 border border-emerald-200 p-4">
+                  <div>
+                    <h4 className="text-xs font-bold text-stone-900">
+                      Envío Masivo con 1 Solo Mensaje ({selectedRecipients.length} seleccionadas)
+                    </h4>
+                    <p className="text-[11px] text-stone-600">
+                      Con email válido: <strong>{selectedWithEmail.length}</strong> • Con WhatsApp válido: <strong>{selectedWithWhatsApp.length}</strong>. Revisa la Vista Previa o lanza el envío masivo ahora.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={selectedWithWhatsApp.length === 0}
+                      onClick={() => {
+                        setBulkWhatsAppCopied(false);
+                        setShowBulkWhatsAppModal(true);
+                      }}
+                      className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed transition cursor-pointer"
+                    >
+                      <MessageCircle size={14} />
+                      <span>Enviar Mismo WhatsApp ({selectedWithWhatsApp.length})</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={selectedWithEmail.length === 0}
+                      onClick={() => {
+                        setBulkEmailSubject(
+                          reminderMessageMode === 'PROMO'
+                            ? '🌟 Promoción Especial TotalHIIT — ¡Entrena con nosotras!'
+                            : 'Recordatorio de Membresía TotalHIIT'
+                        );
+                        setBulkEmailCopiedField('none');
+                        setShowBulkEmailModal(true);
+                      }}
+                      className="flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-rose-700 disabled:opacity-50 disabled:cursor-not-allowed transition cursor-pointer"
+                    >
+                      <Mail size={14} />
+                      <span>Enviar Mismo Email ({selectedWithEmail.length})</span>
+                    </button>
+                  </div>
                 </div>
 
-                <button
-                  onClick={() => {
-                    const pendiente = alumnasParaRecordatorios.find(
-                      (item) => alumnasSeleccionadas.has(item.alumna.codigo) && !enviadosSesion.has(item.alumna.codigo)
-                    );
-                    if (!pendiente) {
-                      alert('¡Todas las alumnas seleccionadas ya recibieron su mensaje en esta sesión!');
-                      return;
-                    }
-                    const al = pendiente.alumna;
-                    const tel = (al.telefono_whatsapp || '').replace(/[^\d]/g, '');
-                    const msg = construirMensaje(plantillaMsg, al, pendiente.montoEst, pendiente.moneda, pendiente.diaCobro, pendiente.diasRestantes, pendiente.estado);
-
-                    if (tel) {
-                      window.open(`https://wa.me/${tel}?text=${encodeURIComponent(msg)}`, '_blank');
-                    } else if (al.email) {
-                      abrirModalEmailBox(al.email, al.nombre_completo, `Recordatorio TotalHIIT - ${al.nombre_completo}`, msg);
-                    } else {
-                      alert(`La alumna ${al.nombre_completo} no tiene teléfono ni email registrado.`);
-                    }
-
-                    setEnviadosSesion((prev) => new Set(prev).add(al.codigo));
-                  }}
-                  className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-md shadow-emerald-600/30 hover:bg-emerald-700 transition shrink-0"
-                >
-                  <Send size={14} />
-                  <span>🚀 Abrir Siguiente Recordatorio Pendiente</span>
-                </button>
-              </div>
-
-              {/* Tabla de Alumnas con Checkboxes y Envío Individual */}
-              <div className="overflow-hidden rounded-2xl border border-stone-200">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-stone-200 bg-stone-50 font-bold text-stone-600">
-                    <tr>
-                      <th className="py-3 px-3.5 w-10 text-center select-none">Sel</th>
-                      {renderSortTh('Cód', 'codigo', sortColRecordatorios, sortDirRecordatorios, handleSortRecordatorios)}
-                      {renderSortTh('Alumna', 'nombre', sortColRecordatorios, sortDirRecordatorios, handleSortRecordatorios)}
-                      {renderSortTh('País', 'pais', sortColRecordatorios, sortDirRecordatorios, handleSortRecordatorios)}
-                      {renderSortTh('Día Cobro', 'diaCobro', sortColRecordatorios, sortDirRecordatorios, handleSortRecordatorios)}
-                      {renderSortTh('Cuota', 'cuota', sortColRecordatorios, sortDirRecordatorios, handleSortRecordatorios)}
-                      {renderSortTh('Estado Vencimiento', 'estadoVencimiento', sortColRecordatorios, sortDirRecordatorios, handleSortRecordatorios)}
-                      {renderSortTh('Estado Envío', 'estadoEnvio', sortColRecordatorios, sortDirRecordatorios, handleSortRecordatorios)}
-                      <th className="py-3 px-3.5 text-right select-none">Enviar</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-stone-100">
-                    {alumnasParaRecordatorios.map((item) => {
-                      const al = item.alumna;
-                      const pais = item.pais;
-                      const estaSel = alumnasSeleccionadas.has(al.codigo);
-                      const yaEnviado = enviadosSesion.has(al.codigo);
-
-                      return (
-                        <tr key={al.codigo} className={`hover:bg-stone-50/80 transition ${estaSel ? 'bg-rose-50/20' : ''}`}>
-                          <td className="py-3 px-3.5 text-center">
-                            <input
-                              type="checkbox"
-                              checked={estaSel}
-                              onChange={() => {
-                                const nuevo = new Set(alumnasSeleccionadas);
-                                if (estaSel) nuevo.delete(al.codigo);
-                                else nuevo.add(al.codigo);
-                                setAlumnasSeleccionadas(nuevo);
-                              }}
-                              className="h-4 w-4 rounded accent-rose-600 cursor-pointer"
-                            />
-                          </td>
-                          <td className="py-3 px-3.5 font-mono font-bold text-rose-600">{al.codigo}</td>
-                          <td className="py-3 px-3.5 font-bold text-stone-900">{al.nombre_completo}</td>
-                          <td className="py-3 px-3.5 whitespace-nowrap">
-                            <span className="mr-1">{pais?.bandera}</span>
-                            <span>{pais?.nombre}</span>
-                          </td>
-                          <td className="py-3 px-3.5 font-semibold text-stone-800">Día {item.diaCobro}</td>
-                          <td className="py-3 px-3.5 font-bold text-stone-900 whitespace-nowrap">
-                            {item.moneda === 'EUR' ? '€' : '$'}{item.montoEst.toLocaleString('es-ES')} {item.moneda}
-                          </td>
-                          <td className="py-3 px-3.5">
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                                item.estado === 'VENCE_HOY'
-                                  ? 'bg-red-500 text-white'
-                                  : item.estado === 'VENCIDO'
-                                  ? 'bg-red-100 text-red-800'
-                                  : item.estado === 'PROXIMO'
-                                  ? 'bg-amber-100 text-amber-800'
-                                  : 'bg-emerald-100 text-emerald-800'
-                              }`}
-                            >
-                              {item.estado === 'VENCE_HOY' ? 'Vence Hoy' : item.estado === 'VENCIDO' ? 'Vencida' : item.estado === 'PROXIMO' ? 'Próxima' : 'Al Día'}
-                            </span>
-                          </td>
-                          <td className="py-3 px-3.5">
-                            {yaEnviado ? (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
-                                <CheckCircle2 size={11} /> Enviado
-                              </span>
-                            ) : (
-                              <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[10px] font-bold text-stone-500">
-                                Pendiente
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-3 px-3.5 text-right whitespace-nowrap space-x-1">
-                            <button
-                              onClick={() => {
-                                const tel = (al.telefono_whatsapp || '').replace(/[^\d]/g, '');
-                                const msg = construirMensaje(plantillaMsg, al, item.montoEst, item.moneda, item.diaCobro, item.diasRestantes, item.estado);
-                                if (tel) {
-                                  window.open(`https://wa.me/${tel}?text=${encodeURIComponent(msg)}`, '_blank');
-                                  setEnviadosSesion((prev) => new Set(prev).add(al.codigo));
-                                } else {
-                                  alert('Alumna sin teléfono WhatsApp configurado.');
-                                }
-                              }}
-                              className="rounded-lg bg-emerald-50 px-2 py-1 text-emerald-700 font-bold hover:bg-emerald-100"
-                              title="Enviar por WhatsApp"
-                            >
-                              <MessageCircle size={13} className="inline mr-1" />
-                              WhatsApp
-                            </button>
-                            {al.email && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const msg = construirMensaje(plantillaMsg, al, item.montoEst, item.moneda, item.diaCobro, item.diasRestantes, item.estado);
-                                  abrirModalEmailBox(al.email || '', al.nombre_completo, `Recordatorio TotalHIIT - ${al.nombre_completo}`, msg);
-                                  setEnviadosSesion((prev) => new Set(prev).add(al.codigo));
-                                }}
-                                className="rounded-lg bg-stone-100 px-2 py-1 text-stone-700 font-bold hover:bg-stone-200 cursor-pointer"
-                                title="Copiar / Enviar por Email"
-                              >
-                                <Mail size={13} className="inline mr-1" />
-                                Email
-                              </button>
-                            )}
+                {/* Tabla Unificada de Destinatarias */}
+                <div className="overflow-x-auto rounded-2xl border border-stone-200">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-stone-200 bg-stone-50 font-bold text-stone-600">
+                      <tr>
+                        <th className="py-3 px-3.5 w-10 text-center select-none">Sel</th>
+                        {renderSortTh('Tipo / Cód', 'codigo', sortColRecordatorios, sortDirRecordatorios, handleSortRecordatorios)}
+                        {renderSortTh('Nombre', 'nombre', sortColRecordatorios, sortDirRecordatorios, handleSortRecordatorios)}
+                        <th className="py-3 px-3.5 select-none">Contacto</th>
+                        {renderSortTh('Ubicación', 'pais', sortColRecordatorios, sortDirRecordatorios, handleSortRecordatorios)}
+                        {renderSortTh('Estado / Ciclo', 'estadoVencimiento', sortColRecordatorios, sortDirRecordatorios, handleSortRecordatorios)}
+                        {renderSortTh('Envío', 'estadoEnvio', sortColRecordatorios, sortDirRecordatorios, handleSortRecordatorios)}
+                        <th className="py-3 px-3.5 text-right select-none">Acciones</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-stone-100">
+                      {filteredReminderRecipients.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} className="py-8 text-center text-stone-400">
+                            No hay destinatarias para el filtro seleccionado. Puedes cambiar el público objetivo o agregar un Cliente Potencial manualmente.
                           </td>
                         </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                      ) : (
+                        filteredReminderRecipients.map((rec) => {
+                          const isSelected = alumnasSeleccionadas.has(rec.id);
+                          const isSent = enviadosSesion.has(rec.id);
+                          const cleanPhone = (rec.whatsapp || '').replace(/[^\d]/g, '');
+
+                          return (
+                            <tr key={rec.id} className={`hover:bg-stone-50/80 transition ${isSelected ? 'bg-rose-50/20' : ''}`}>
+                              <td className="py-3 px-3.5 text-center">
+                                <input
+                                  type="checkbox"
+                                  checked={isSelected}
+                                  onChange={() => {
+                                    const next = new Set(alumnasSeleccionadas);
+                                    if (isSelected) next.delete(rec.id);
+                                    else next.add(rec.id);
+                                    setAlumnasSeleccionadas(next);
+                                  }}
+                                  className="h-4 w-4 rounded accent-rose-600 cursor-pointer"
+                                />
+                              </td>
+                              <td className="py-3 px-3.5 whitespace-nowrap">
+                                <div className="flex flex-col gap-0.5">
+                                  <span
+                                    className={`inline-flex w-fit items-center rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                      rec.audience === 'ACTIVE'
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : rec.audience === 'INACTIVE'
+                                        ? 'bg-stone-200 text-stone-700'
+                                        : 'bg-amber-100 text-amber-800'
+                                    }`}
+                                  >
+                                    {rec.audience === 'ACTIVE'
+                                      ? '✅ Activa'
+                                      : rec.audience === 'INACTIVE'
+                                      ? '⏸️ Inactiva'
+                                      : '🌟 Potencial'}
+                                  </span>
+                                  <span className="font-mono text-[10px] font-bold text-stone-500">
+                                    {rec.audience === 'PROSPECT'
+                                      ? rec.source === 'TRIAL_FORM'
+                                        ? '📋 Formulario'
+                                        : '✍️ Manual'
+                                      : `#${rec.codeOrTag}`}
+                                  </span>
+                                </div>
+                              </td>
+                              <td className="py-3 px-3.5">
+                                <div className="font-bold text-stone-900">{rec.fullName}</div>
+                                {rec.notes && (
+                                  <div className="text-[10px] text-stone-500 truncate max-w-[200px]" title={rec.notes}>
+                                    {rec.notes}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-3 px-3.5 text-[11px]">
+                                {rec.whatsapp ? (
+                                  <div className="font-mono text-emerald-700 font-semibold">{rec.whatsapp}</div>
+                                ) : (
+                                  <div className="text-stone-300 italic">Sin WhatsApp</div>
+                                )}
+                                {rec.email ? (
+                                  <div className="text-stone-600 truncate max-w-[180px]">{rec.email}</div>
+                                ) : (
+                                  <div className="text-stone-300 italic">Sin email</div>
+                                )}
+                              </td>
+                              <td className="py-3 px-3.5 whitespace-nowrap text-stone-700">
+                                {rec.countryLabel}
+                              </td>
+                              <td className="py-3 px-3.5 whitespace-nowrap">
+                                {rec.audience === 'ACTIVE' ? (
+                                  <div className="space-y-0.5">
+                                    <span
+                                      className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                        rec.dueStatus === 'VENCE_HOY'
+                                          ? 'bg-red-500 text-white'
+                                          : rec.dueStatus === 'VENCIDO'
+                                          ? 'bg-red-100 text-red-800'
+                                          : rec.dueStatus === 'PROXIMO'
+                                          ? 'bg-amber-100 text-amber-800'
+                                          : 'bg-emerald-100 text-emerald-800'
+                                      }`}
+                                    >
+                                      {rec.dueStatus === 'VENCE_HOY'
+                                        ? 'Vence Hoy'
+                                        : rec.dueStatus === 'VENCIDO'
+                                        ? 'Vencida'
+                                        : rec.dueStatus === 'PROXIMO'
+                                        ? 'Próxima'
+                                        : 'Al Día'}
+                                    </span>
+                                    <div className="text-[10px] text-stone-500 font-semibold">
+                                      Día {rec.billingDay} • {rec.currency === 'EUR' ? '€' : '$'}{(rec.amount || 0).toLocaleString('es-ES')} {rec.currency}
+                                    </div>
+                                  </div>
+                                ) : rec.audience === 'INACTIVE' ? (
+                                  <span className="text-[11px] font-semibold text-stone-500">
+                                    Inactiva (Reactivación)
+                                  </span>
+                                ) : (
+                                  <span className="text-[11px] font-semibold text-amber-700">
+                                    Sin activar
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-3 px-3.5">
+                                {isSent ? (
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                                    <CheckCircle2 size={11} /> Enviado
+                                  </span>
+                                ) : (
+                                  <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[10px] font-bold text-stone-500">
+                                    Pendiente
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-3 px-3.5 text-right whitespace-nowrap space-x-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPreviewRecipientId(rec.id);
+                                    setShowPreviewModal(true);
+                                  }}
+                                  className="rounded-lg bg-stone-100 p-1.5 text-stone-600 hover:bg-stone-200 cursor-pointer"
+                                  title="Vista Previa del mensaje para esta persona"
+                                >
+                                  <Eye size={13} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const msg = buildCampaignMessage(rec, reminderMessageMode);
+                                    if (cleanPhone.length >= 6) {
+                                      window.open(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`, '_blank');
+                                      setEnviadosSesion((prev) => new Set(prev).add(rec.id));
+                                    } else {
+                                      alert(`${rec.fullName} no tiene teléfono WhatsApp configurado.`);
+                                    }
+                                  }}
+                                  className="rounded-lg bg-emerald-50 px-2 py-1 text-emerald-700 font-bold hover:bg-emerald-100 cursor-pointer"
+                                  title="Enviar por WhatsApp"
+                                >
+                                  <MessageCircle size={13} className="inline mr-1" />
+                                  WhatsApp
+                                </button>
+                                {rec.email && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const msg = buildCampaignMessage(rec, reminderMessageMode);
+                                      const subject =
+                                        reminderMessageMode === 'PROMO'
+                                          ? `🌟 Promoción Especial TotalHIIT para ${rec.firstName}`
+                                          : `Recordatorio TotalHIIT - ${rec.fullName}`;
+                                      abrirModalEmailBox(rec.email || '', rec.fullName, subject, msg);
+                                      setEnviadosSesion((prev) => new Set(prev).add(rec.id));
+                                    }}
+                                    className="rounded-lg bg-stone-100 px-2 py-1 text-stone-700 font-bold hover:bg-stone-200 cursor-pointer"
+                                    title="Preparar / Copiar Email"
+                                  >
+                                    <Mail size={13} className="inline mr-1" />
+                                    Email
+                                  </button>
+                                )}
+                                {rec.prospectRef && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const p = rec.prospectRef!;
+                                        setEditingProspect(p);
+                                        setProspectName(p.fullName);
+                                        setProspectEmail(p.email || '');
+                                        setProspectWhatsApp(p.whatsapp || '');
+                                        setProspectCountry(p.countryName || '');
+                                        setProspectNotes(p.notes || '');
+                                        setProspectFormError('');
+                                        setShowProspectModal(true);
+                                      }}
+                                      className="rounded-lg bg-stone-100 p-1.5 text-stone-600 hover:bg-blue-50 hover:text-blue-600 cursor-pointer"
+                                      title="Editar Cliente Potencial"
+                                    >
+                                      <Edit2 size={13} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteProspect(rec.prospectRef!)}
+                                      className="rounded-lg bg-red-50 p-1.5 text-red-600 hover:bg-red-100 cursor-pointer"
+                                      title="Eliminar Cliente Potencial"
+                                    >
+                                      <Trash2 size={13} />
+                                    </button>
+                                  </>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* ============================================================== */}
         {/* PESTAÑA: FICHAS DE REGISTRO E HISTORIAL (GOOGLE FORM INTEGRADO)*/}
@@ -5744,8 +6346,12 @@ export default function CRMApp() {
             <div className="flex items-center justify-between pt-2 border-t">
               <button
                 type="button"
-                onClick={() => setTextoPlantillaTemp(PLANTILLA_RECORDATORIO_DEFECTO)}
-                className="text-xs font-semibold text-stone-500 hover:text-stone-800 flex items-center gap-1"
+                onClick={() =>
+                  setTextoPlantillaTemp(
+                    editingTemplateKind === 'PROMO' ? DEFAULT_PROMO_TEMPLATE : PLANTILLA_RECORDATORIO_DEFECTO
+                  )
+                }
+                className="text-xs font-semibold text-stone-500 hover:text-stone-800 flex items-center gap-1 cursor-pointer"
               >
                 <RotateCcw size={13} /> Restaurar plantilla original
               </button>
@@ -5754,22 +6360,534 @@ export default function CRMApp() {
                 <button
                   type="button"
                   onClick={() => setModalEditarPlantilla(false)}
-                  className="rounded-xl border border-stone-300 px-4 py-2 font-bold text-stone-700"
+                  className="rounded-xl border border-stone-300 px-4 py-2 font-bold text-stone-700 cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="button"
                   onClick={() => {
-                    setPlantillaMsg(textoPlantillaTemp);
+                    if (editingTemplateKind === 'PROMO') {
+                      setPromoTemplate(textoPlantillaTemp);
+                      persistirCambioInmediato({
+                        ...getCurrentPayload(),
+                        promoTemplate: textoPlantillaTemp,
+                      });
+                    } else {
+                      setPlantillaMsg(textoPlantillaTemp);
+                      persistirCambioInmediato({
+                        ...getCurrentPayload(),
+                        plantillaMsg: textoPlantillaTemp,
+                      });
+                    }
                     setModalEditarPlantilla(false);
                   }}
-                  className="rounded-xl bg-rose-600 px-4 py-2 font-bold text-white hover:bg-rose-700"
+                  className="rounded-xl bg-rose-600 px-4 py-2 font-bold text-white hover:bg-rose-700 cursor-pointer"
                 >
                   Guardar Plantilla
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* MODAL: MESSAGE PREVIEW (WHATSAPP & EMAIL)                      */}
+      {/* ============================================================== */}
+      {showPreviewModal && (() => {
+        const previewRecipient =
+          allReminderRecipients.find((r) => r.id === previewRecipientId) ||
+          filteredReminderRecipients[0] ||
+          allReminderRecipients[0] ||
+          null;
+        const renderedMessage = previewRecipient
+          ? buildCampaignMessage(previewRecipient, reminderMessageMode)
+          : buildGenericBroadcastMessage(reminderMessageMode);
+        const previewSubject =
+          reminderMessageMode === 'PROMO'
+            ? `🌟 Promoción Especial TotalHIIT${previewRecipient ? ` para ${previewRecipient.firstName}` : ''}`
+            : `Recordatorio TotalHIIT${previewRecipient ? ` - ${previewRecipient.fullName}` : ''}`;
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+            <div className="w-full max-w-xl rounded-3xl bg-white p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto text-xs">
+              <div className="flex items-center justify-between border-b pb-3">
+                <div>
+                  <h3 className="text-sm font-bold text-stone-900 flex items-center gap-1.5">
+                    <Eye size={16} className="text-rose-600" />
+                    <span>Vista Previa del Mensaje</span>
+                  </h3>
+                  <p className="text-[11px] text-stone-500">
+                    Así verá exactamente el mensaje la destinataria en WhatsApp y Email.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowPreviewModal(false)}
+                  className="text-stone-400 hover:text-stone-600 text-sm cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+
+              {allReminderRecipients.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="text-[11px] font-bold text-stone-600">Previsualizar para:</label>
+                  <select
+                    value={previewRecipient?.id || ''}
+                    onChange={(e) => setPreviewRecipientId(e.target.value)}
+                    className="flex-1 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-800 outline-none"
+                  >
+                    {allReminderRecipients.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.audience === 'ACTIVE' ? '✅' : r.audience === 'INACTIVE' ? '⏸️' : '🌟'} {r.fullName} ({r.email || r.whatsapp || 'sin contacto'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {/* WhatsApp Bubble Preview */}
+              <div className="rounded-2xl border border-emerald-200 bg-[#efeae2] p-4 space-y-2">
+                <div className="flex items-center justify-between text-[10px] font-bold text-emerald-900 uppercase tracking-wide">
+                  <span className="flex items-center gap-1">
+                    <MessageCircle size={12} className="text-emerald-700" /> Vista WhatsApp
+                  </span>
+                  <span>{previewRecipient?.whatsapp || 'Sin WhatsApp'}</span>
+                </div>
+                <div className="rounded-2xl rounded-tr-xs bg-[#d9fdd3] p-3.5 text-xs text-stone-900 shadow-xs whitespace-pre-line leading-relaxed">
+                  {renderedMessage}
+                </div>
+              </div>
+
+              {/* Email Preview */}
+              <div className="rounded-2xl border border-stone-200 bg-stone-50 p-4 space-y-2">
+                <div className="flex items-center justify-between text-[10px] font-bold text-stone-600 uppercase tracking-wide">
+                  <span className="flex items-center gap-1">
+                    <Mail size={12} className="text-rose-600" /> Vista Correo Electrónico
+                  </span>
+                  <span>{previewRecipient?.email || 'Sin Email'}</span>
+                </div>
+                <div className="rounded-xl bg-white border border-stone-200 p-3 space-y-2">
+                  <div className="border-b border-stone-100 pb-1.5 text-[11px]">
+                    <span className="font-bold text-stone-500">Asunto:</span>{' '}
+                    <span className="font-bold text-stone-900">{previewSubject}</span>
+                  </div>
+                  <div className="whitespace-pre-line text-xs text-stone-700 leading-relaxed">
+                    {renderedMessage}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPreviewModal(false);
+                    setEditingTemplateKind(reminderMessageMode);
+                    setTextoPlantillaTemp(reminderMessageMode === 'PROMO' ? promoTemplate : plantillaMsg);
+                    setModalEditarPlantilla(true);
+                  }}
+                  className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-2 font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                >
+                  Editar Plantilla
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPreviewModal(false)}
+                  className="rounded-xl bg-stone-900 px-4 py-2 font-bold text-white hover:bg-stone-800 cursor-pointer"
+                >
+                  Cerrar Vista Previa
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ============================================================== */}
+      {/* MODAL: BULK EMAIL DISPATCH (1 MESSAGE TO MANY VIA BCC / CCO)   */}
+      {/* ============================================================== */}
+      {showBulkEmailModal && (() => {
+        const recipientsWithEmail = filteredReminderRecipients.filter(
+          (r) => alumnasSeleccionadas.has(r.id) && Boolean(r.email && r.email.trim())
+        );
+        const emailListCsv = recipientsWithEmail.map((r) => r.email!.trim()).join(', ');
+        const broadcastBody = buildGenericBroadcastMessage(reminderMessageMode);
+        const mailtoHref = `mailto:?bcc=${encodeURIComponent(emailListCsv)}&subject=${encodeURIComponent(bulkEmailSubject)}&body=${encodeURIComponent(broadcastBody)}`;
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+            <div className="w-full max-w-lg rounded-3xl bg-white p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto text-xs">
+              <div className="flex items-center justify-between border-b pb-3">
+                <div>
+                  <h3 className="text-sm font-bold text-stone-900 flex items-center gap-1.5">
+                    <Mail size={16} className="text-rose-600" />
+                    <span>Envío Masivo de Email ({recipientsWithEmail.length} destinatarias)</span>
+                  </h3>
+                  <p className="text-[11px] text-stone-500">
+                    Usa copia oculta (CCO / BCC) para proteger la privacidad de todos los correos.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowBulkEmailModal(false)}
+                  className="text-stone-400 hover:text-stone-600 text-sm cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[11px] font-bold text-stone-600">
+                    Destinatarias (CCO / BCC — {recipientsWithEmail.length} correos)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(emailListCsv);
+                      setBulkEmailCopiedField('emails');
+                      setTimeout(() => setBulkEmailCopiedField('none'), 2500);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
+                  >
+                    <Copy size={12} />
+                    <span>{bulkEmailCopiedField === 'emails' ? '¡Correos copiados!' : 'Copiar todos los correos'}</span>
+                  </button>
+                </div>
+                <textarea
+                  readOnly
+                  rows={2}
+                  value={emailListCsv}
+                  className="w-full rounded-xl border border-stone-200 bg-stone-50 p-2.5 text-[11px] font-mono text-stone-700"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-stone-600 mb-1">Asunto del Correo</label>
+                <input
+                  value={bulkEmailSubject}
+                  onChange={(e) => setBulkEmailSubject(e.target.value)}
+                  className="w-full rounded-xl border border-stone-300 p-2.5 text-xs font-semibold outline-none focus:border-rose-500"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[11px] font-bold text-stone-600">Vista Previa del Mensaje</label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(broadcastBody);
+                      setBulkEmailCopiedField('body');
+                      setTimeout(() => setBulkEmailCopiedField('none'), 2500);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
+                  >
+                    <Copy size={12} />
+                    <span>{bulkEmailCopiedField === 'body' ? '¡Mensaje copiado!' : 'Copiar mensaje'}</span>
+                  </button>
+                </div>
+                <textarea
+                  readOnly
+                  rows={8}
+                  value={broadcastBody}
+                  className="w-full rounded-xl border border-stone-200 bg-stone-50 p-3 text-xs text-stone-700 leading-relaxed"
+                />
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t">
+                <a
+                  href={mailtoHref}
+                  onClick={() => {
+                    const nextSent = new Set(enviadosSesion);
+                    recipientsWithEmail.forEach((r) => nextSent.add(r.id));
+                    setEnviadosSesion(nextSent);
+                  }}
+                  className="flex-1 flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 py-2.5 px-4 font-bold text-white hover:bg-rose-700 transition text-center cursor-pointer"
+                >
+                  <Send size={14} />
+                  <span>Abrir Correo con las {recipientsWithEmail.length} en CCO</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextSent = new Set(enviadosSesion);
+                    recipientsWithEmail.forEach((r) => nextSent.add(r.id));
+                    setEnviadosSesion(nextSent);
+                    setShowBulkEmailModal(false);
+                  }}
+                  className="rounded-xl border border-stone-300 px-4 py-2.5 font-bold text-stone-700 hover:bg-stone-50 cursor-pointer"
+                >
+                  Marcar Enviadas y Cerrar
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ============================================================== */}
+      {/* MODAL: BULK WHATSAPP DISPATCH (GUIDED + BROADCAST COPY)        */}
+      {/* ============================================================== */}
+      {showBulkWhatsAppModal && (() => {
+        const recipientsWithWa = filteredReminderRecipients.filter(
+          (r) => alumnasSeleccionadas.has(r.id) && (r.whatsapp || '').replace(/[^\d]/g, '').length >= 6
+        );
+        const pendingWa = recipientsWithWa.filter((r) => !enviadosSesion.has(r.id));
+        const broadcastText = buildGenericBroadcastMessage(reminderMessageMode);
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+            <div className="w-full max-w-lg rounded-3xl bg-white p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto text-xs">
+              <div className="flex items-center justify-between border-b pb-3">
+                <div>
+                  <h3 className="text-sm font-bold text-stone-900 flex items-center gap-1.5">
+                    <MessageCircle size={16} className="text-emerald-600" />
+                    <span>Envío Masivo de WhatsApp ({recipientsWithWa.length} destinatarias)</span>
+                  </h3>
+                  <p className="text-[11px] text-stone-500">
+                    Envía 1 por 1 con un solo clic (personalizado con el nombre de cada una) o copia el texto para tu Lista de Difusión.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowBulkWhatsAppModal(false)}
+                  className="text-stone-400 hover:text-stone-600 text-sm cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-emerald-950">
+                    Pendientes en este lote: {pendingWa.length} de {recipientsWithWa.length}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(broadcastText);
+                      setBulkWhatsAppCopied(true);
+                      setTimeout(() => setBulkWhatsAppCopied(false), 2500);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-white border border-emerald-300 px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-50 cursor-pointer"
+                  >
+                    <Copy size={12} />
+                    <span>{bulkWhatsAppCopied ? '¡Mensaje copiado!' : 'Copiar para Difusión'}</span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={pendingWa.length === 0}
+                  onClick={() => {
+                    const nextRec = pendingWa[0];
+                    if (!nextRec) return;
+                    const phone = (nextRec.whatsapp || '').replace(/[^\d]/g, '');
+                    const personalizedMsg = buildCampaignMessage(nextRec, reminderMessageMode);
+                    window.open(`https://wa.me/${phone}?text=${encodeURIComponent(personalizedMsg)}`, '_blank');
+                    setEnviadosSesion((prev) => new Set(prev).add(nextRec.id));
+                  }}
+                  className="w-full flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed py-3 px-4 font-bold text-white shadow-sm transition cursor-pointer"
+                >
+                  <Send size={14} />
+                  <span>
+                    {pendingWa.length > 0
+                      ? `🚀 Abrir Siguiente Chat: ${pendingWa[0].fullName} (${pendingWa.length} restantes)`
+                      : '✅ ¡Todas las destinatarias de este lote ya fueron abiertas!'}
+                  </span>
+                </button>
+              </div>
+
+              <div className="max-h-52 overflow-y-auto rounded-2xl border border-stone-200 divide-y divide-stone-100">
+                {recipientsWithWa.map((rec) => {
+                  const done = enviadosSesion.has(rec.id);
+                  const phone = (rec.whatsapp || '').replace(/[^\d]/g, '');
+                  return (
+                    <div key={rec.id} className="flex items-center justify-between px-3 py-2">
+                      <div className="min-w-0">
+                        <div className="font-bold text-stone-800 truncate">{rec.fullName}</div>
+                        <div className="text-[10px] font-mono text-stone-500">{rec.whatsapp}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const msg = buildCampaignMessage(rec, reminderMessageMode);
+                          window.open(`https://wa.me/${phone}?text=${encodeURIComponent(msg)}`, '_blank');
+                          setEnviadosSesion((prev) => new Set(prev).add(rec.id));
+                        }}
+                        className={`rounded-lg px-2.5 py-1 text-[11px] font-bold cursor-pointer ${
+                          done
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-stone-100 text-stone-700 hover:bg-emerald-50 hover:text-emerald-700'
+                        }`}
+                      >
+                        {done ? '✓ Enviado' : 'Abrir Chat'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex justify-end pt-2 border-t">
+                <button
+                  type="button"
+                  onClick={() => setShowBulkWhatsAppModal(false)}
+                  className="rounded-xl border border-stone-300 px-4 py-2 font-bold text-stone-700 hover:bg-stone-50 cursor-pointer"
+                >
+                  Cerrar
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ============================================================== */}
+      {/* MODAL: CREATE / EDIT MANUAL PROSPECT (CLIENTE POTENCIAL)       */}
+      {/* ============================================================== */}
+      {showProspectModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl space-y-4 text-xs">
+            <div className="flex items-center justify-between border-b pb-2">
+              <h3 className="text-sm font-bold text-stone-900">
+                {editingProspect ? 'Editar Cliente Potencial' : 'Agregar Cliente Potencial'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowProspectModal(false)}
+                className="text-stone-400 hover:text-stone-600 text-sm cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            {prospectFormError && (
+              <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[11px] font-semibold text-red-700">
+                ⚠️ {prospectFormError}
+              </div>
+            )}
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setProspectFormError('');
+                const cleanName = prospectName.trim();
+                const cleanEmail = prospectEmail.trim().toLowerCase();
+                const cleanWa = prospectWhatsApp.trim();
+
+                if (cleanName.length < 2) {
+                  setProspectFormError('Ingresa el nombre del cliente potencial.');
+                  return;
+                }
+                if (!cleanEmail && !cleanWa) {
+                  setProspectFormError('Ingresa al menos un WhatsApp o un Correo Electrónico para poder contactarla.');
+                  return;
+                }
+                if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+                  setProspectFormError('El correo electrónico no tiene un formato válido.');
+                  return;
+                }
+
+                const newRecord: ProspectContact = {
+                  id: editingProspect ? editingProspect.id : `lead-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+                  fullName: cleanName,
+                  email: cleanEmail || undefined,
+                  whatsapp: cleanWa || undefined,
+                  countryName: prospectCountry.trim() || undefined,
+                  source: editingProspect ? editingProspect.source : 'MANUAL',
+                  notes: prospectNotes.trim() || undefined,
+                  createdAt: editingProspect ? editingProspect.createdAt : new Date().toISOString(),
+                };
+
+                const updatedProspects = editingProspect
+                  ? prospects.map((p) => (p.id === editingProspect.id ? newRecord : p))
+                  : [newRecord, ...prospects];
+
+                setProspects(updatedProspects);
+                persistirCambioInmediato({
+                  ...getCurrentPayload(),
+                  prospects: updatedProspects,
+                });
+                setShowProspectModal(false);
+              }}
+              className="space-y-3"
+            >
+              <div>
+                <label className="block text-[11px] font-semibold text-stone-600 mb-0.5">
+                  Nombre Completo <span className="text-red-500">*</span>
+                </label>
+                <input
+                  value={prospectName}
+                  onChange={(e) => setProspectName(e.target.value)}
+                  required
+                  placeholder="Ej: Laura Martínez"
+                  className="w-full rounded-xl border border-stone-300 p-2 text-xs"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] font-semibold text-stone-600 mb-0.5">Teléfono WhatsApp</label>
+                  <input
+                    value={prospectWhatsApp}
+                    onChange={(e) => setProspectWhatsApp(e.target.value)}
+                    placeholder="+54 9 11 5555 0000"
+                    className="w-full rounded-xl border border-stone-300 p-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-stone-600 mb-0.5">Correo Electrónico</label>
+                  <input
+                    type="email"
+                    value={prospectEmail}
+                    onChange={(e) => setProspectEmail(e.target.value)}
+                    placeholder="laura@gmail.com"
+                    className="w-full rounded-xl border border-stone-300 p-2 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-stone-600 mb-0.5">País / Ciudad (Opcional)</label>
+                <input
+                  value={prospectCountry}
+                  onChange={(e) => setProspectCountry(e.target.value)}
+                  placeholder="Ej: Argentina, España, USA..."
+                  className="w-full rounded-xl border border-stone-300 p-2 text-xs"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-stone-600 mb-0.5">Notas / Origen (Opcional)</label>
+                <textarea
+                  rows={2}
+                  value={prospectNotes}
+                  onChange={(e) => setProspectNotes(e.target.value)}
+                  placeholder="Ej: Hizo clase de prueba en diciembre, interesada en promo enero..."
+                  className="w-full rounded-xl border border-stone-300 p-2 text-xs"
+                />
+              </div>
+
+              <div className="flex gap-2 pt-2 border-t">
+                <button
+                  type="button"
+                  onClick={() => setShowProspectModal(false)}
+                  className="flex-1 rounded-xl border border-stone-300 py-2.5 font-bold text-stone-700 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 rounded-xl bg-rose-600 py-2.5 font-bold text-white hover:bg-rose-700 cursor-pointer"
+                >
+                  {editingProspect ? 'Guardar Cambios' : 'Guardar Cliente Potencial'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

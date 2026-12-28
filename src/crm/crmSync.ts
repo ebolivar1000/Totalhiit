@@ -1,5 +1,5 @@
 import type { FichaRegistro } from './tiposFicha';
-import type { Alumna, Egreso, Ingreso, Pais, RegistroAuditoria } from './CRMApp';
+import type { Alumna, Egreso, Ingreso, Pais, ProspectContact, RegistroAuditoria } from './CRMApp';
 
 export interface CrmStatePayload {
   paises: Pais[];
@@ -9,6 +9,8 @@ export interface CrmStatePayload {
   fichas: FichaRegistro[];
   logsAuditoria: RegistroAuditoria[];
   plantillaMsg: string;
+  prospects?: ProspectContact[];
+  promoTemplate?: string;
 }
 
 export interface CrmRemoteState extends CrmStatePayload {

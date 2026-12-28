@@ -18,6 +18,8 @@ interface CrmPayload {
   fichas: unknown[];
   logsAuditoria: unknown[];
   plantillaMsg: string;
+  prospects?: unknown[];
+  promoTemplate?: string;
 }
 
 interface StoredCrmState extends CrmPayload {
@@ -244,6 +246,17 @@ export const onRequestPost = async (ctx: Ctx): Promise<Response> => {
     fichas: finalFichas,
     logsAuditoria: reqObj.state.logsAuditoria,
     plantillaMsg: reqObj.state.plantillaMsg,
+    prospects: Array.isArray(reqObj.state.prospects)
+      ? reqObj.state.prospects
+      : Array.isArray(current?.prospects)
+      ? current.prospects
+      : [],
+    promoTemplate:
+      typeof reqObj.state.promoTemplate === 'string'
+        ? reqObj.state.promoTemplate
+        : typeof current?.promoTemplate === 'string'
+        ? current.promoTemplate
+        : '',
     version: nextVersion,
     updatedAt,
     updatedBy: auth.email,
